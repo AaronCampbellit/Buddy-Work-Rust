@@ -8,7 +8,7 @@ fn duration(ms:u64)->String{let s=ms/1000;format!("{:02}:{:02}:{:02}",s/3600,(s/
 pub(crate) const OPTIONS:&[(&str,&str,&str,&str)]=&[
     ("open","Open island","hover","click · hover"),("display","Screen","primary","primary, or a display name from the list"),
     ("position","Screen position","top-center","top-left · top-center · top-right"),("scale","Interface scale","100","75–175 percent, in steps of 5"),
-    ("center","Compact display","time","time · date · time-date · custom"),("custom","Compact text","Buddy","Up to 80 characters"),
+    ("center","Compact display","time-date","time · date · time-date · custom"),("custom","Compact text","Buddy","Up to 80 characters"),
     ("theme","Appearance","system","system · light · dark"),("accent","Color theme","cyan","cyan · ocean · violet · rose · forest · amber"),
     ("customAccent","Custom accent","","#RRGGBB or empty"),("customMain","Custom main color","","#RRGGBB or empty"),
     ("customField","Custom field color","","#RRGGBB or empty"),("customTextColor","Custom text color","","#RRGGBB or empty"),
@@ -256,10 +256,24 @@ fn edit_note(ui:&mut Ui,key:&str)->Result<String,String>{
             if ui.dirty_note || ui.new_note{save_note_inner(ui,matches!(key,"pin"|"widget"|"remind"|"snooze"|"remind-custom"))?;}
             let i=note_index(ui).ok_or("Write something in the note first.")?;
             match key{
-                "pin"=>{let pinned=ui.records["notes"][i][3]=="1";note_field(ui,3,if pinned{"0"}else{"1"}.into())?;},
+                "pin"=>{
+                    let pinned=ui.records["notes"][i][3]=="1";
+                    note_field(ui,3,if pinned{"0"}else{"1"}.into())?;
+                    if !pinned{ui.restore_note_scroll(ui.active_note.clone());}
+                    return Ok(if pinned{"Note unpinned."}else{"Note pinned to the top of Notes."}.into());
+                },
                 "dismiss"=>{note_field(ui,5,String::new())?;},
                 "remind"|"snooze"|"remind-custom"=>{let minutes=if key=="remind-custom"{let Some(value)=shell::prompt(ui,"Set reminder","Minutes from now","15")else{return Ok(String::new())};value.trim().parse::<u64>().ok().filter(|v|(1..=525600).contains(v)).ok_or("Enter 1 to 525,600 minutes.")?}else{5};note_field(ui,5,(now()+minutes*60000).to_string())?;return Ok(format!("Reminder set for {} minutes from now.",minutes));},
-                "widget"=>{let id=ui.records["notes"][i][0].clone();set(ui,"noteWidget",&id);ui.save()?;},
+                "widget"|"hide-widget"=>{
+                    let previous=setting(ui,"noteWidget","").to_owned();
+                    let enabled=setting(ui,"widgets","on").to_owned();
+                    let id=ui.records["notes"][i][0].clone();
+                    if key=="hide-widget" && previous!=id{return Ok(String::new())}
+                    if key=="widget"{set(ui,"widgets","on");set(ui,"noteWidget",&id);}else{set(ui,"noteWidget","");}
+                    if let Err(e)=ui.save(){set(ui,"noteWidget",&previous);set(ui,"widgets",&enabled);return Err(e)}
+                    shell::model_tick(ui);
+                    return Ok(if key=="widget"{"Note widget is on."}else{"Note widget is off."}.into())
+                },
                 "copy"=>{shell::copy_text(ui,&format!("{}\r\n{}",ui.records["notes"][i][1],ui.records["notes"][i][2]))?;},
                 "image"|"detach"=>return attached_image(ui,i,key=="detach"),
                 "delete"=>{if !shell::confirm(ui,"Delete the selected note?"){return Ok(String::new())}delete_note(ui,i)?;ui.active_note=None;note_rows(ui);fill_note(ui);},
@@ -426,15 +440,13 @@ pub fn tick(ui:&mut Ui){
     }
     if val(ui,"pomEnd",0)>0 && timers(ui).0==0 {advance_phase(ui,true);let _=ui.save();shell::balloon(ui,"Buddy timer",&format!("{} is ready.",setting(ui,"phase","Focus")));}
     if ui.page=="widgets"&&ui.expanded{let selected=ui.selected();ui.set_rows(&timer_rows(ui));if let Some(i)=selected{ui.select_row(i);}}
-    let clock=shell::clock(setting(ui,"center","time"),setting(ui,"custom","Buddy"));let widget=widget_caption(ui);
-    let timer=if widget_enabled(ui,"pomWidget","pomEnd"){duration(timers(ui).0)}else if widget_enabled(ui,"watchWidget","watchStart"){duration(timers(ui).1)}else{String::new()};
     if !ui.isolated {
         let request=ui.camera_check.elapsed()>=std::time::Duration::from_secs(5);
         if request{ui.camera_check=std::time::Instant::now();}
         ui.call_state=crate::devices::poll_activity(request);
         ui.refresh_studio_output();
     }
-    let notification=due_title(ui).map(|title|format!("Reminder · {}",title)).or_else(crate::activity::compact_preview);let compact=[clock,timer,widget,ui.call_state.clone().unwrap_or_default()].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join("   ·   ");ui.compact_label(if ui.paused{"Buddy paused"}else{notification.as_deref().unwrap_or(&compact)});
+    ui.compact_label();
 }
 
 #[cfg(test)]

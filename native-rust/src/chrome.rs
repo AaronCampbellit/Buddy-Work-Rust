@@ -7,6 +7,8 @@ use windows_sys::Win32::{
 };
 use crate::ui::wide;
 mod text;
+mod picture;
+pub(crate) use picture::Picture;
 pub(crate) use text::clear_label_cache;
 pub(crate) mod menu;
 pub(crate) mod edit_menu;

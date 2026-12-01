@@ -10,7 +10,8 @@ use windows_sys::Win32::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass}},
 };
 #[path = "workspaces_paint.rs"] mod paint;
-use paint::{Symbol, Picture};
+use paint::Symbol;
+use chrome::Picture;
 
 const VIEW:u16=2200;
 const INACTIVE_VIEW:isize=2199;
@@ -34,7 +35,7 @@ const FIRST_CARD:u16=2240;
 const STRIDE:usize=5;
 const MAX_SLOTS:usize=100;
 const CONTEXT:u16=0x7700;
-const CLIP_FILTERS:[&str;4]=["All","Text","Links","Images"];
+const CLIP_FILTERS:[&str;5]=["All","Text","Links","Images","Pinned"];
 const SHELF_FILTERS:[&str;6]=["All","Folders","Files","Images","Apps","Links"];
 const LEFT:u32=DT_SINGLELINE|DT_LEFT|DT_VCENTER;
 const CENTER:u32=DT_SINGLELINE|DT_CENTER|DT_VCENTER;
@@ -77,7 +78,7 @@ impl Card{
                 c.kind=match path{"link"=>"Link","image"=>"Image",_=>"Text"}.into();
                 let matches=query.is_empty()||if path=="image"{format!("image png {} {}",field(r,4),field(r,5)).contains(query)}else{name.to_lowercase().contains(query)};
                 if !matches{return None}
-                c.pinned=field(r,3)=="1";c.stamp=local_stamp(detail,false);
+                c.pinned=field(r,3)=="1";if c.pinned{c.flags|=1<<4;}c.stamp=local_stamp(detail,false);
                 match path{"link"=>{c.icon=Symbol::Link;c.flags|=4;c.meta=c.title.clone();}
                     "image"=>{c.icon=Symbol::Image;c.flags|=8;c.image=name.to_owned();c.title=format!("PNG image · {} × {}",field(r,4),field(r,5));}
                     _=>{c.icon=Symbol::Type;c.flags|=2;}}
@@ -185,11 +186,19 @@ impl State{
         if shelf(page){changed_text(self.hwnd(TOGGLE),if self.form.get(){"Done"}else{"Add app / link"});}
         let mut top;
         if page=="clipboard"{
-            let widths=[47,54,58,66];let group:i32=widths.iter().sum::<i32>()+3*3;
-            let clear=if w>=425{118}else{28};let sw=(w-group-clear-16).max(40);
-            search=rect(0,3,sw,28);let mut x=sw+8;
-            for (i,width) in widths.into_iter().enumerate(){place(FILTER+i as u16,x,4,width,26);x+=width+3;}
-            place(CLEAR,w-clear,3,clear,28);self.set_enabled(CLEAR,self.can_clear.get());top=36;
+            let widths=[47,54,58,66,68];
+            let group=widths.iter().sum::<i32>()+3*(widths.len() as i32-1);
+            let stacked=w<group+118+140+16;
+            let clear=if w>=330{118}else{28};
+            let sw=if stacked{w-clear-8}else{w-group-clear-16};
+            search=rect(0,3,sw,28);
+            place(CLEAR,w-clear,3,clear,28);self.set_enabled(CLEAR,self.can_clear.get());
+            let mut x=if stacked{0}else{sw+8};let mut y=if stacked{36}else{4};
+            for (i,width) in widths.into_iter().enumerate(){
+                if x+width>w && x>0{x=0;y+=29;}
+                place(FILTER+i as u16,x,y,width,26);x+=width+3;
+            }
+            top=y+32;
         }else if shelf(page){
             let small=w+60<=700;let tiny=w<550;let files=if tiny{30}else{80};let folder=if tiny{30}else{90};
             let buttons=84+5+37+5+files+5+folder;let start=w-buttons;
@@ -382,7 +391,7 @@ impl WorkspacesPage{
             (EXTRA_FILTERS,"More filters"),(CLEAR,"Clear history"),(TOGGLE,"Add app / link"),(DOWNLOADS,"Downloads"),(FILES,"Add files"),(FOLDER,"Add folder"),
             (CHOOSE,"Choose app"),(NAME,""),(TARGET,""),(KIND,"Choose type"),(ADD,"Add"),(CLEAR_QUERY,"Clear search")];
         for (id,name) in specs{
-            if ui.page=="clipboard" && id>FILTER+3 && id!=CLEAR && id!=CLEAR_QUERY{continue}
+            if ui.page=="clipboard" && id>=FILTER+CLIP_FILTERS.len() as u16 && id!=CLEAR && id!=CLEAR_QUERY{continue}
             let h=state.create(view,id,name,matches!(id,QUERY|NAME|TARGET));show(h,false);
         }
         if ui.page!="clipboard"{state.set_cue(NAME,"Project wiki");state.set_cue(TARGET,r"C:\Path\App.exe");}
@@ -573,7 +582,7 @@ unsafe extern "system" fn child_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize,sub:usi
                     let cards=state.cards.borrow();let Some(card)=cards.get(item)else{break};let actions=card.actions();
                     if backwards{
                         if part>0{part-=1;}else if item>0{item-=1;part=cards[item].actions().len();}else{
-                            drop(cards);let candidates=if shelf(state.page.get()){[ADD,FOLDER,TOGGLE]}else{[CLEAR,FILTER+3,QUERY]};
+                            drop(cards);let candidates=if shelf(state.page.get()){[ADD,FOLDER,TOGGLE]}else{[CLEAR,FILTER+4,QUERY]};
                             if let Some(h)=candidates.into_iter().map(|id|state.hwnd(id)).find(|h|on(*h)&&windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(*h)!=0){SetFocus(h);}
                             return 0
                         }
@@ -638,6 +647,40 @@ unsafe extern "system" fn view_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize,sub:usiz
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    #[ignore="uses the native Clipboard workspace on a private Windows desktop"]
+    fn pinned_clipboard_filter_combines_with_search_and_updates_after_unpin(){
+        crate::island_capture_test::with_workflow_window(|_,_|unsafe{
+            crate::with_ui(|ui|{
+                ui.records.insert("clipboard".into(),[
+                    ["text","ordinary item","0","0"],["text","saved text","0","1"],
+                    ["link","https://example.org","0","1"],
+                ].map(|row|row.map(str::to_owned).to_vec()).to_vec());
+                ui.navigate("clipboard");
+            });
+            let view=crate::read_ui(|ui|ui.active_card_view().unwrap().state.view.get()).unwrap();
+            let pinned=GetDlgItem(view,i32::from(FILTER)+4);
+            let click=|h|{assert!(on(h));SendMessageW(h,BM_CLICK,0,0);};
+            let visible_titles=||crate::read_ui(|ui|ui.active_card_view().unwrap().state.cards.borrow()
+                .iter().map(|c|c.title.clone()).collect::<Vec<_>>()).unwrap();
+            assert_eq!(window_text(pinned,32),"Pinned");
+            click(pinned);
+            assert_eq!(visible_titles(),["saved text","https://example.org"]);
+            let search=GetDlgItem(view,QUERY.into());
+            label(search,"saved");
+            assert_eq!(visible_titles(),["saved text"]);
+            let grid=GetDlgItem(view,GRID.into());
+            let unpin=GetDlgItem(grid,i32::from(FIRST_CARD)+2);
+            assert!(window_text(unpin,120).contains("Unpin"));
+            click(unpin);
+            assert!(visible_titles().is_empty());
+            label(search,"");
+            assert_eq!(visible_titles(),["https://example.org"]);
+            click(GetDlgItem(view,FILTER.into()));
+            assert_eq!(visible_titles().len(),3);
+        });
+    }
+
     #[test]
     fn shelf_uses_the_source_collection_and_clipboard_search_uses_original_text(){
         let pin=vec!["https://example.com".into(),"Team handbook".into(),"web".into()];

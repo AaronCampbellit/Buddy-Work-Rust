@@ -4,7 +4,7 @@ use super::*;
 use image::{GenericImageView, Rgba, RgbaImage};
 use std::{env,fs};
 
-unsafe fn render(hwnd:HWND,area:RECT)->RgbaImage {
+pub(super) unsafe fn render(hwnd:HWND,area:RECT)->RgbaImage {
     render_layers(hwnd,area,true)
 }
 unsafe fn render_layers(hwnd:HWND,area:RECT,children:bool)->RgbaImage {
@@ -54,7 +54,8 @@ unsafe fn create_app(folder:&Path,open:bool,widgets:&[island::Widget])->HWND {
     let mut ui=Ui::new(TypedWindow(hwnd),folder.to_owned(),true).unwrap();
     assert!(ui.read_error.is_none(),"fixture unreadable {:?}",ui.read_error);
     ui.expanded=open;ui.zoom=ui::slider::interface_scale(&ui);
-    let layout=island::Layout::new(RECT{left:0,top:0,right:1920,bottom:1080},96,ui.zoom,island::Placement::Center,300,widgets);
+    ui.apply_appearance();
+    let layout=island::Layout::sized(RECT{left:0,top:0,right:1920,bottom:1080},96,ui.zoom,island::Placement::Center,300,widgets,ui.compact_width(),island::Widget::default_height);
     let host=layout.host;island::configure(layout,open);island::request(open,true);
     SetWindowPos(hwnd,null_mut(),host.left,host.top,host.right-host.left,host.bottom-host.top,SWP_NOZORDER|SWP_NOACTIVATE);
     island::apply_region(hwnd,&island::frame());
@@ -149,12 +150,12 @@ fn capture_real_workspaces_and_cards() {
             assert!(ink(&cards,10,5,cards.width()-20,90)>80,"native side titles, times and actions");
             close_app(hwnd);
         }
-        assert_eq!(home.dimensions(),(840,300));assert_eq!(compact.dimensions(),(346,40));
+        assert_eq!(home.dimensions(),(840,300));assert!(compact.width()<346);assert_eq!(compact.height(),40);
         assert!(ink(&home,350,0,140,44)>30,"native header");
         assert!(ink(&home,155,54,527,24)>70,"native workspace navigation controls");
         assert!(ink(&home,340,170,155,90)>25,"native home action inside card");
         assert!(ink(&notes,37,164,194,95)>70,"native Notes empty state");
-        assert!(ink(&compact,108,3,130,35)>20,"compact clock");
+        assert!(ink(&compact,8,3,compact.width()-16,35)>20,"compact clock");
         assert_eq!(images[2].dimensions(),(1260,450));
         for im in images{assert!(fixture_pixels(&im)>=120,"saved image colors in native frame {:?}",im.dimensions());}
     });
@@ -296,14 +297,11 @@ fn opening_tab_click_and_reversal_preserve_visible_targets(){
             }
             DeleteDC(dc);
         });
-        let left=|id|{
-            let mut rect=RECT::default();GetWindowRect(GetDlgItem(hwnd,id),&mut rect);rect.left
-        };
-        let compact_bell=left(ui::COMPACT_TOOLS as i32);
+        assert!(GetDlgItem(hwnd,108).is_null());
         let bell_bounds=||read_ui(|u|u.motion_tool_bounds(&island::frame())[0].1).unwrap();
         let screen_left=||{let r=bell_bounds();let mut p=POINT{x:r.left,y:r.top};ClientToScreen(hwnd,&mut p);p.x};
         with_ui(|u|shell::expand(u,true));
-        assert_eq!(screen_left(),compact_bell,"the first opening frame keeps the painted bell in place");
+
         with_ui(|u|shell::capture_transition_at(u,Duration::from_millis(95)));
         let bell=screen_left();
         let r=bell_bounds();let x=(r.left+r.right)/2;let y=(r.top+r.bottom)/2;
@@ -827,12 +825,20 @@ fn note_titles_and_header_tools_at_three_scales() {
                 island::apply_region(hwnd,&island::frame());
                 u.apply_appearance();
                 let notes=u.records.get_mut("notes").unwrap();
+                notes[0][5]="1999999999000".into();
                 notes[0][1]="Coastal field guide A".into();
                 notes[0][3]="1".into();
                 u.active_note=Some(notes[0][0].clone());
                 u.navigate("notes");core::note_rows(u);u.layout();
             });
             let list=GetDlgItem(hwnd,ui::LIST as i32);
+            let bounds=|h|{let mut r=RECT::default();assert_ne!(GetWindowRect(h,&mut r),0);r};
+            let title=bounds(GetDlgItem(hwnd,ui::INPUT.into()));
+            let reminder=bounds(GetDlgItem(hwnd,2801));
+            let remove=bounds(GetDlgItem(hwnd,2802));
+            assert!(title.right<reminder.left && reminder.right<remove.left &&
+                title.top>=reminder.top && title.bottom<=reminder.bottom);
+            assert!(bounds(list).right-bounds(list).left < (title.right-title.left));
             let mut row=RECT::default();
             assert!(SendMessageW(list,LB_GETITEMRECT,0,&mut row as *mut _ as _)>=0);
             MapWindowPoints(list,hwnd,(&mut row as *mut RECT).cast(),2);
@@ -918,7 +924,7 @@ fn note_titles_and_header_tools_at_three_scales() {
             assert!(!tips.is_null(),"the island owns a tooltip window");
             if GetWindow(tips,GW_OWNER)==hwnd{break;}
         }
-        for (id,name) in [(180,names[0]),(181,names[1]),(182,names[2]),(183,names[3]),(108,names[0]),(184,"Collapse island")] {
+        for (id,name) in [(180,names[0]),(181,names[1]),(182,names[2]),(183,names[3]),(184,"Collapse island")] {
             let mut buf=[0u16;256];
             let mut tool=TTTOOLINFOW{cbSize:std::mem::size_of::<TTTOOLINFOW>() as _,uFlags:TTF_IDISHWND,
                 hwnd,uId:GetDlgItem(hwnd,id) as usize,lpszText:buf.as_mut_ptr(),..Default::default()};
@@ -1280,5 +1286,133 @@ fn diagnostic_capture_survives_navigation_and_displays_the_saved_report(){
         let preview=ui::window_text(GetDlgItem(pane,3713),1024);
         assert!(preview.contains(&report.name) && preview.contains("15 samples") && preview.contains(&report.summary));
         assert_ne!(IsWindowEnabled(capture),0);
+    });
+}
+
+#[test]
+#[ignore="exercises the island, Notes controls and widget resizing on a private Windows desktop"]
+fn compact_clock_timers_note_widget_and_pointer_leave(){
+    with_workflow_window(|folder,hwnd|unsafe{
+        let shown=|h:HWND|!h.is_null() && GetWindowLongW(h,GWL_STYLE) as u32 & WS_VISIBLE!=0;
+        let width=||{let r=island::frame().body;r.right-r.left};
+        let height=|h|{let mut r=RECT::default();GetClientRect(h,&mut r);r.bottom-r.top};
+        let caption=||ui::window_text(GetDlgItem(hwnd,ui::COMPACT as i32),512);
+        with_ui(|u|{
+            core::set(u,"motion","on");shell::expand(u,false);shell::position(u);
+        });
+        let idle=width();
+        assert_eq!(caption(),shell::clock("time-date",""));
+        assert!(idle<346 && GetDlgItem(hwnd,108).is_null());
+        with_ui(|u|{core::set(u,"pomEnd",&(core::now()+600000).to_string());shell::model_tick(u);});
+        let focus=width();assert!(focus>idle && caption().contains("Focus "));
+        with_ui(|u|{core::set(u,"watchStart",&core::now().to_string());shell::model_tick(u);});
+        let both=width();assert!(both>focus && caption().contains("Focus ") && caption().contains("Stopwatch "));
+        with_ui(|u|{core::set(u,"pomEnd","0");shell::model_tick(u);});
+        assert!(width()<both && width()>idle && caption().contains("Stopwatch "));
+        with_ui(|u|{core::set(u,"watchStart","0");shell::model_tick(u);});
+        assert_eq!(width(),idle);
+        println!("Native island widths: idle {idle}, focus {focus}, both {both}");
+        with_ui(|u|{
+            shell::expand(u,true);u.navigate("notes");u.run_action("new");
+            core::set(u,"widgets","off");
+        });
+        let input=GetDlgItem(hwnd,ui::INPUT as i32);
+        SetWindowTextW(input,wide("Widget check").as_ptr());
+        let toggle=GetDlgItem(hwnd,2807);assert!(shown(toggle),"visible Notes widget toggle, state {:?}",read_ui(|u|(u.expanded,u.page,u.active_note.clone())));
+        SendMessageW(toggle,BM_CLICK,0,0);
+        assert_eq!(ui::window_text(toggle,80),"Hide widget");
+        let id=read_ui(|u|core::setting(u,"noteWidget","").to_owned()).unwrap();
+        assert!(!id.is_empty());
+        with_ui(|u|{
+            assert_eq!(core::setting(u,"widgets","off"),"on");
+            assert_eq!(u.records["notes"][0][1],"Widget check");
+            SetFocus(input);
+            shell::pointer_at(u,true,true);
+            shell::pointer_at(u,false,false);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        with_ui(|u|{shell::pointer_at(u,false,false);assert!(!u.expanded,"leaving a focused title field should collapse the island");});
+        let strip=FindWindowW(wide("BuddyRustSideWidgets").as_ptr(),null());
+        let card=FindWindowExW(strip,null_mut(),wide("BuddyRustSideCard").as_ptr(),wide("Note side widget").as_ptr());
+        assert!(shown(strip) && shown(card));
+        for id in [402,403,404,405]{assert!(GetDlgItem(card,id).is_null());}
+        let body=GetDlgItem(card,inline_images::NOTE_EDITOR as i32);
+        let old=height(card);let old_editor=height(body);
+        let xy=|y:i32|((y as u16 as usize)<<16|190)as isize;
+        SendMessageW(card,WM_LBUTTONDOWN,1,xy(old-4));
+        SendMessageW(card,WM_MOUSEMOVE,1,xy(old-84));
+        assert_eq!(height(card),old-80);
+        assert_eq!(height(body),old_editor-80);
+        SendMessageW(card,WM_LBUTTONUP,0,xy(old-84));
+        let grip=GetDlgItem(card,ui::RESIZE_HANDLE as i32);
+        SendMessageW(grip,WM_KEYDOWN,0x26,0);
+        let mut resize=MSG::default();assert_ne!(PeekMessageW(&mut resize,card,WM_COMMAND,WM_COMMAND,PM_REMOVE),0);
+        DispatchMessageW(&resize);
+        assert_eq!(height(card),old-100);
+        let records=storage::load(folder).unwrap();
+        assert!(records["settings"].iter().any(|r|r[0]=="noteWidgetHeight" && r[1].parse::<i32>().unwrap()<400));
+        if let Some(dir)=env::var_os("BUDDY_UI_CAPTURE_DIR"){
+            let mut r=RECT::default();GetClientRect(card,&mut r);
+            save(Path::new(&dir),"resized-note-widget",&render(card,r));
+        }
+        let title=GetDlgItem(card,411);
+        SetWindowTextW(title,wide("Saved on close").as_ptr());
+        SendMessageW(GetDlgItem(card,409),BM_CLICK,0,0);
+        SendMessageW(hwnd,side_widgets::MESSAGE,0,0);
+        assert!(!shown(strip));
+        let records=storage::load(folder).unwrap();assert_eq!(records["notes"][0][1],"Saved on close");
+        assert!(records["settings"].iter().any(|r|r[0]=="noteWidget" && r[1].is_empty()));
+        with_ui(|u|{shell::expand(u,true);u.navigate("notes");});
+        assert_eq!(ui::window_text(toggle,64),"Show as widget");
+        SendMessageW(toggle,BM_CLICK,0,0);SendMessageW(toggle,BM_CLICK,0,0);
+        assert_eq!(ui::window_text(toggle,64),"Show as widget");
+        with_ui(|u|{
+            let notes=u.records.get_mut("notes").unwrap();
+            for i in 0..25{notes.push(vec![format!("n{i}"),format!("Note {i}"),"".into(),"0".into(),"1".into(),"".into(),"1".into()]);}
+            core::note_rows(u);SendMessageW(u.list,LB_SETTOPINDEX,12,0);
+            let active=u.active_note.clone();
+            u.command(2803,18);
+            assert_eq!(u.active_note,active,"pinning another row keeps the editor on the same note");
+            assert_eq!(SendMessageW(u.list,LB_GETTOPINDEX,0,0),0,"the newly pinned note is visible at the top");
+            assert_eq!(u.records["notes"].iter().find(|r|r[0]==u.note_ids[0]).unwrap()[3],"1");
+        });
+    });
+}
+
+#[test]
+#[ignore="drags real widget windows on a private Windows desktop"]
+fn each_widget_remembers_its_own_height(){
+    use island::Widget::*;
+    with_workflow_window(|folder,_|unsafe{
+        with_ui(|u|{core::set(u,"motion","on");shell::expand(u,false);});
+        let height=|card|{let mut r=RECT::default();GetClientRect(card,&mut r);r.bottom-r.top};
+        let xy=|y:i32|((y as u16 as usize)<<16|100)as isize;
+        let mut heights=Vec::new();
+        for (widget,name,delta) in [(Camera,"Camera call controls",45),(Focus,"Pomodoro side widget",-90),(Stopwatch,"Stopwatch side widget",-120),(Clipboard,"Clipboard side widget",-60)]{
+            with_ui(|u|{
+                u.call_state=(widget==Camera).then(||"Camera live · 1".to_string());
+                core::set(u,"pomWidget",if widget==Focus{"on"}else{"off"});
+                core::set(u,"watchWidget",if widget==Stopwatch{"on"}else{"off"});
+                if widget==Clipboard{
+                    let row=["text","Resizing","1","0"].map(str::to_owned).to_vec();
+                    u.records.insert("clipboard".into(),vec![row.clone()]);
+                    u.records.insert("clipboard_widget".into(),vec![row]);
+                }
+                shell::position(u);
+            });
+            let strip=FindWindowW(wide("BuddyRustSideWidgets").as_ptr(),null());
+            let card=FindWindowExW(strip,null_mut(),wide("BuddyRustSideCard").as_ptr(),wide(name).as_ptr());
+            assert!(!card.is_null(),"{name}");
+            let start=height(card);
+            SendMessageW(card,WM_LBUTTONDOWN,1,xy(start-3));
+            SendMessageW(card,WM_MOUSEMOVE,1,xy(start+delta-3));
+            SendMessageW(card,WM_LBUTTONUP,0,xy(start+delta-3));
+            assert_eq!(height(card),start+delta,"{name} drag");
+            heights.push((widget,((height(card) as f32/island::scale_and_limit().0).round() as i32).to_string()));
+        }
+        let records=storage::load(folder).unwrap();
+        for (widget,height) in heights {
+            assert!(records["settings"].iter().any(|r|r[0]==widget.height_key() && r[1]==height),"{widget:?}");
+        }
     });
 }

@@ -1,7 +1,7 @@
 use super::{effects,helper,read_image,choose_image,confirm};
 use crate::{storage, Ui};
 use serde_json::{Value,json};
-use std::{cell::RefCell,io::Cursor,path::{Path,PathBuf},time::{Duration, Instant}};
+use std::{cell::RefCell,path::{Path,PathBuf},time::{Duration, Instant}};
 use windows::Win32::Security::Cryptography::{CryptStringToBinaryW,CRYPT_STRING_BASE64};
 type Action=(&'static str,&'static str);
 pub fn actions()->Vec<Action>{vec![
@@ -26,7 +26,7 @@ impl InputSelection{
         state["mode"]=self.mode.into();state["modeName"]=self.format.clone().into();
     }
 }
-struct Studio{input:InputSelection,dir:PathBuf,state:Value,draft:Value,assets:Value,view:View,rows:Vec<(String,String)>,child:Option<helper::CameraSession>,status_reply:Option<std::sync::mpsc::Receiver<Result<Value,String>>>,snapshot:Value,retries:u8, retry_at:Option<Instant>}
+struct Studio{preview:Option<crate::chrome::Picture>,input:InputSelection,dir:PathBuf,state:Value,draft:Value,assets:Value,view:View,rows:Vec<(String,String)>,child:Option<helper::CameraSession>,status_reply:Option<std::sync::mpsc::Receiver<Result<Value,String>>>,snapshot:Value,retries:u8, retry_at:Option<Instant>}
 thread_local!{static STUDIO:RefCell<Option<Studio>>=const{RefCell::new(None)};}
 impl Studio {
     fn load(profile:&Path)->Result<Self,String>{
@@ -34,7 +34,7 @@ impl Studio {
         let state:Value=if store.try_exists().map_err(|e|e.to_string())?{serde_json::from_slice(&storage::read_protected(&store,8*1024*1024)?).map_err(|_|"Saved camera preferences are unreadable.")?}else{effects::blank()};
         if !state["scenes"].is_array()||!state["assets"].is_object(){return Err("Saved camera preferences are invalid.".into());}
         effects::config(&state["effects"],&state["assets"],&dir)?;
-        Ok(Self{input:InputSelection::load(&state),dir,draft:state["effects"].clone(),assets:state["assets"].clone(),state,view:View::Effects,rows:vec![],child:None,status_reply:None,retries:0,retry_at:None,snapshot:json!({"ok":true,"state":"stopped","consumers":0})})
+        Ok(Self{preview:None,input:InputSelection::load(&state),dir,draft:state["effects"].clone(),assets:state["assets"].clone(),state,view:View::Effects,rows:vec![],child:None,status_reply:None,retries:0,retry_at:None,snapshot:json!({"ok":true,"state":"stopped","consumers":0})})
     }
     fn persist(&mut self,state:Value)->Result<(),String>{
         storage::write_protected(&self.dir.join("studio.dpapi"),&serde_json::to_vec(&state).map_err(|e|e.to_string())?)?;
@@ -48,7 +48,7 @@ impl Studio {
         if let Ok(iter)=std::fs::read_dir(&self.dir){for entry in iter.flatten(){if let Some(name)=entry.file_name().to_str(){if name.len()==68&&name.ends_with(".png")&&name.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit)&&!refs.contains(name){let _=std::fs::remove_file(entry.path());}}}}
     }
     fn alive(&mut self)->bool{let yes=self.child.as_mut().is_some_and(|c|c.alive());if !yes{self.child.take();}yes}
-    fn close(&mut self,detach:bool){self.status_reply=None;if let Some(h)=self.child.take(){h.close(detach);}self.snapshot=json!({"ok":true,"state":"stopped","consumers":0});}
+    fn close(&mut self,detach:bool){self.preview=None;self.status_reply=None;if let Some(h)=self.child.take(){h.close(detach);}self.snapshot=json!({"ok":true,"state":"stopped","consumers":0});}
     fn send(&mut self,line:&str)->Result<Value,String>{
         if !self.alive(){return Err("Start the camera first.".into());}
         self.status_reply=None;
@@ -216,10 +216,13 @@ impl Studio {
             return Ok("Click the background color in the paused camera snapshot.".into());
         }
         "preview"|"standby-preview"|"sample"|"output-preview"=>{
+            self.preview=None;
             let r=match key{"sample"=>self.send("preview-camera")?,"output-preview"=>self.send("preview")?,_=>{
                 let safe=effects::preview(&self.draft,&self.state["effects"]);let f=effects::temporary(&self.dir,&effects::config(&safe,&self.assets,&self.dir)?)?;
                 let t=if key=="standby-preview"{"1"}else{"0"};let name=f.0.to_string_lossy();if self.alive(){self.send(&format!("preview-draft {} {t}",helper::quote(&name)?))?}else{helper::query(&helper::installed()?,&["--preview",&name,t],15)?}
-            }};let pixels=preview_png(&r)?;crate::workspace::view_png(ui,&pixels)?;return Ok("Camera preview opened.".into());
+            }};
+            self.preview=Some(crate::chrome::Picture::new(preview_image(&r)?.into_rgba8()));
+            return Ok("Camera preview updated.".into());
         }
         "freeze"|"resume"|"standby"=>return self.send(key).map(|v|status(&v)),
         "start"|"available"=>return self.start_output(ui,key=="available"),
@@ -270,11 +273,13 @@ fn preview_image(v:&Value)->Result<image::DynamicImage,String>{
         super::ocr::decode(&b,4_000_000)
     }
 }
-pub fn preview_png(v:&Value)->Result<Vec<u8>,String>{
-    let image=preview_image(v)?;
-    let mut buf=Cursor::new(Vec::new());
-    image.write_to(&mut buf,image::ImageFormat::Png).map_err(|e|e.to_string())?;
-    Ok(buf.into_inner())
+pub(crate) fn paint_studio_preview(dc:windows_sys::Win32::Graphics::Gdi::HDC,area:windows_sys::Win32::Foundation::RECT,background:u32){
+    STUDIO.with(|cell|{
+        let Ok(slot)=cell.try_borrow() else{return};
+        if let Some(frame)=slot.as_ref().and_then(|studio|studio.preview.as_ref()){
+            frame.draw(dc,area,false,background);
+        }
+    });
 }
 pub fn sampled_color(ui:&Ui,color:&str)->Result<String,String>{
     with(&ui.profile,|s|{
@@ -300,7 +305,7 @@ pub(crate) fn poll_activity(request:bool)->Option<String>{
     })
 }
 pub fn activity()->Result<Value,String>{STUDIO.with(|cell|{let mut b=cell.try_borrow_mut().map_err(|_|"Camera studio is busy.")?;match b.as_mut(){Some(s) if s.child.is_some()=>if s.alive(){s.send("status")}else{Ok(json!({"ok":true,"state":"stopped","consumers":0}))},_=>Ok(json!({"ok":true,"state":"stopped","consumers":0}))}})}
-pub fn leave(){super::key_picker::cancel();STUDIO.with(|cell|{if let Ok(mut b)=cell.try_borrow_mut(){if let Some(s)=b.as_mut(){if s.alive(){let _=s.send("preview-clear");}}}});}
+pub fn leave(){super::key_picker::cancel();STUDIO.with(|cell|{if let Ok(mut b)=cell.try_borrow_mut(){if let Some(s)=b.as_mut(){s.preview=None;if s.alive(){let _=s.send("preview-clear");}}}});}
 pub fn stop(){super::key_picker::cancel();STUDIO.with(|cell|{if let Ok(mut b)=cell.try_borrow_mut(){if let Some(s)=b.as_mut(){s.close(s.state["available"]==true);}}});}
 pub fn restore(p:&Path){let _=with(p,|s|s.recover_available(true));}
 pub fn call_control(key:&str)->Result<String,String>{
@@ -369,6 +374,80 @@ mod tests {
         let reopened=Studio::load(&folder).unwrap();
         assert_eq!(reopened.input.device,"next input");assert_eq!(reopened.input.name,"Second camera");assert_eq!(reopened.input.mode,-1);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    #[ignore="uses a private Windows desktop and the installed Buddy Camera component"]
+    fn studio_preview_controls_render_the_requested_frame_inline(){
+        use windows_sys::Win32::{Foundation::RECT,UI::WindowsAndMessaging::*};
+        use crate::ui::wide;
+        crate::island_capture_test::with_workflow_window(|profile,hwnd|unsafe{
+            crate::with_ui(|ui|{ui.navigate("studio");});
+            let pane=GetDlgItem(hwnd,3481);
+            let click=|id|{let h=GetDlgItem(pane,id);assert!(!h.is_null());SendMessageW(h,BM_CLICK,0,0);};
+            let verify=||{
+                crate::with_ui(|ui|{
+                    assert_eq!(ui.page,"studio");
+                    assert!(!FindWindowExW(hwnd,std::ptr::null_mut(),wide("STATIC").as_ptr(),
+                        wide("Camera preview updated.").as_ptr()).is_null(),"preview did not succeed");
+                });
+                assert!(FindWindowW(wide("BuddyWorkMarkupWindow").as_ptr(),std::ptr::null()).is_null());
+            };
+            let capture=||{
+                let mut area=RECT::default();GetClientRect(pane,&mut area);
+                crate::island_capture_test::render(pane,area)
+            };
+            let save=|name:&str,image:&image::RgbaImage|{
+                if let Some(dir)=std::env::var_os("BUDDY_UI_CAPTURE_DIR"){
+                    image.save(Path::new(&dir).join(name)).unwrap();
+                }
+            };
+            click(3439); // Show preview, with output stopped.
+            verify();
+            save("studio-draft.png",&capture());
+            with(profile,|s|{s.draft["standbyColor"]="#29cb6f".into();Ok(())}).unwrap();
+            click(3436); // Standby section.
+            click(3439);
+            verify();
+            let standby=capture();
+            let near=|p:&image::Rgba<u8>,rgb:[u8;3]|(0..3).all(|i|p[i].abs_diff(rgb[i])<8);
+            assert!(standby.pixels().filter(|p|near(p,[41,203,111])).count()>100,
+                "the standby color should be painted in the Studio pane");
+            save("studio-standby.png",&standby);
+
+            // Simulate an active producer on machines without a physical input.
+            // Each wire command returns a different color to catch swapped routes.
+            let script=r#"Add-Type -AssemblyName System.Drawing
+while ($line=[Console]::ReadLine()) {
+    if ($line -eq 'stop') {break}
+    $color=switch -Wildcard ($line) {
+        'preview-draft * 0' {'#d05638'}
+        'preview-draft * 1' {'#27aa9b'}
+        'preview-camera' {'#ba5dc8'}
+        'preview' {'#d4a442'}
+        default {''}
+    }
+    if (!$color) {[Console]::WriteLine('{"ok":true}');continue}
+    $bmp=New-Object System.Drawing.Bitmap 32,18
+    $g=[Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([Drawing.ColorTranslator]::FromHtml($color))
+    $ms=New-Object IO.MemoryStream
+    $bmp.Save($ms,[Drawing.Imaging.ImageFormat]::Bmp)
+    [Console]::WriteLine('{"ok":true,"preview":"data:image/bmp;base64,'+[Convert]::ToBase64String($ms.ToArray())+'"}')
+    $ms.Dispose();$g.Dispose();$bmp.Dispose()
+}"#;
+            let producer=helper::Producer::start(Path::new("powershell.exe"),&["-NoProfile","-NonInteractive","-Command",script]).unwrap();
+            with(profile,|s|{s.child=Some(helper::CameraSession::new(producer));Ok(())}).unwrap();
+            for (action,rgb) in [("preview",[208,86,56]),("standby-preview",[39,170,155]),
+                ("sample",[186,93,200]),("output-preview",[212,164,66])]{
+                crate::with_ui(|ui|ui.run_action(action));
+                verify();
+                assert!(capture().pixels().filter(|p|near(p,rgb)).count()>100,"wrong frame for {action}");
+            }
+            crate::with_ui(|ui|{ui.navigate("home");ui.navigate("studio");});
+            assert!(!capture().pixels().any(|p|near(p,[212,164,66])),"reopening Studio retained a camera frame");
+            with(profile,|s|{s.close(false);Ok(())}).unwrap();
+        });
     }
 
     #[test]

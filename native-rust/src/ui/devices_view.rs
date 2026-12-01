@@ -222,6 +222,7 @@ impl Ui{
                 t(11,45,170,30,"Virtual camera",1,ink,left);
                 t(w-242,46,70,28,v.output_label.get(),3,muted,DT_RIGHT|DT_SINGLELINE);
                 let preview=a(11,143+dy,col,(footer-148-dy).max(1));chrome::panel(dc,preview,p(8),bg,bg);
+                devices::paint_studio_preview(dc,chrome::inset(preview,p(3)),bg);
                 chrome::fill(dc,a(11,footer-6,w-22,1),edge);t(11,footer,(w-272).min(219),29,if dirty{"Unsaved changes"}else{"Saved on this device"},3,muted,left);
             }
 

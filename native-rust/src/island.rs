@@ -11,6 +11,15 @@ use windows_sys::Win32::Graphics::Gdi::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Widget { Camera, Focus, Stopwatch, Note, Clipboard }
 
+impl Widget {
+    pub fn height_key(self)->&'static str {match self {
+        Self::Camera=>"cameraWidgetHeight",Self::Focus=>"focusWidgetHeight",Self::Stopwatch=>"stopwatchWidgetHeight",
+        Self::Note=>"noteWidgetHeight",Self::Clipboard=>"clipboardWidgetHeight",
+    }}
+    pub fn default_height(self)->i32 {if self==Self::Camera{40}else{400}}
+    pub fn min_height(self)->i32 {if self==Self::Camera{40}else{120}}
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement { Left, Center, Right }
 
@@ -67,6 +76,9 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(work:RECT, dpi:u32, zoom:i32, placement:Placement, height:i32, widgets:&[Widget])->Self {
+        Self::sized(work,dpi,zoom,placement,height,widgets,144,Widget::default_height)
+    }
+    pub fn sized(work:RECT,dpi:u32,zoom:i32,placement:Placement,height:i32,widgets:&[Widget],compact_width:i32,card_height:impl Fn(Widget)->i32)->Self {
         let device = dpi.max(48) as f32 / 96.0;
         let scale = device * zoom.clamp(75,175) as f32 / 100.0;
         let px = |dip:i32| ((dip as f32 * scale).round() as i32).max(1);
@@ -75,7 +87,8 @@ impl Layout {
         let margin=px(12).min(width/20);
         let available=(width-margin*2).max(1);
         let gap=px(8);
-        let base=px(346).min(available);
+        let card_space=if widgets.is_empty(){0}else{(gap+px(90)).min(available/3)};
+        let base=px(compact_width.clamp(50,840)).min(available-card_space);
         let small_height=px(40).min(limit);
         let large_width=px(840).min(available);
         let large_height=px(height.max(300)).min(limit);
@@ -95,7 +108,7 @@ impl Layout {
         let mut cards=Vec::with_capacity(widgets.len());
         for &kind in widgets {
             let w=card_width(kind);
-            let h=if kind==Widget::Camera{small_height}else{px(400).min(limit)};
+            let h=px(card_height(kind).clamp(kind.min_height(),4096)).min(limit);
             cards.push((kind,rect(natural_x,0,w,h)));
             natural_x+=w+gap;
         }
@@ -330,14 +343,14 @@ mod tests {
     #[test]
     fn shared_host_preserves_all_three_original_anchors_and_pixel_sizes() {
         let work=rect(-1920,48,1920,1032);
-        for (placement,small,large) in [(Placement::Left,-1908,-1908),(Placement::Center,-1133,-1380),(Placement::Right,-358,-852)] {
+        for (placement,small,large) in [(Placement::Left,-1908,-1908),(Placement::Center,-1032,-1380),(Placement::Right,-156,-852)] {
             let layout=Layout::new(work,96,100,placement,300,&[]);
             let closed=layout.sample(0.,0.,false,false);
             let open=layout.sample(1.,1.,true,false);
             assert_eq!(layout.host.left+closed.body.left,small);
             assert_eq!(layout.host.left+open.body.left,large);
             assert_eq!(layout.host.top,48);
-            assert_eq!((closed.body.right-closed.body.left,closed.body.bottom),(346,40));
+            assert_eq!((closed.body.right-closed.body.left,closed.body.bottom),(144,40));
             assert_eq!((open.body.right-open.body.left,open.body.bottom),(840,300));
             assert_eq!((closed.radius,open.radius),(20,26));
         }

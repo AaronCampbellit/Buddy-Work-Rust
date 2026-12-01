@@ -3,41 +3,11 @@ use super::*;
 #[derive(Clone,Copy,PartialEq)]
 #[repr(usize)]
 pub(super) enum Symbol{Clipboard,Type,Link,Image,Trash,Folder,FolderOpen,Download,File,FileText,App,Globe,More,Pin,Pencil,Save,Copy,Close,Search,Plus,ChevronDown=22,ClipboardCopy,Pointer,Arrow,Square,Circle,Highlight,Redact,Number,Crop,Undo,Redo,History,ZoomOut,ZoomIn,Minus,Eye}
-fn dib(width:i32,height:i32)->BITMAPINFO{
-    let mut info=BITMAPINFO::default();info.bmiHeader=BITMAPINFOHEADER{biSize:std::mem::size_of::<BITMAPINFOHEADER>()as _,biWidth:width,
-        biHeight:-height,biPlanes:1,biBitCount:32,biCompression:BI_RGB,..Default::default()};info
-}
 pub(super) fn symbol(dc:HDC,x:i32,y:i32,side:i32,sym:Symbol,ink:u32,base:u32){
     use std::sync::OnceLock;
     static ART:OnceLock<image::GrayImage>=OnceLock::new();
     let art=ART.get_or_init(||image::load_from_memory(include_bytes!("workspaces_icons.png")).expect("workspace icon atlas").into_luma8());
     chrome::atlas_icon(dc,x,y,side,art,sym as usize,ink,base);
-}
-
-pub(super) struct Picture{width:i32,height:i32,pixels:Vec<u8>,transparent:bool}
-impl Picture{
-    pub(super) fn new(image:image::RgbaImage)->Self{
-        let (width,height)=image.dimensions();let mut pixels=image.into_raw();
-        let mut transparent=false;
-        for px in pixels.chunks_exact_mut(4){px.swap(0,2);transparent|=px[3]<255;}
-        Self{width:width as i32,height:height as i32,pixels,transparent}
-    }
-    fn draw(&self,dc:HDC,r:RECT,cover:bool,bg:u32){
-        let w=r.right-r.left;let h=r.bottom-r.top;if w<=0||h<=0{return}
-        // Center-crop the source rectangle, retaining the image's aspect ratio.
-        let (mut sx,mut sy,mut sw,mut sh)=(0,0,self.width,self.height);
-        let (mut dx,mut dy,mut dw,mut dh)=(r.left,r.top,w,h);
-        if cover{
-            if w*sh>h*sw{sh=(sw*h/w).max(1);sy=(self.height-sh)/2;}else{sw=(sh*w/h).max(1);sx=(self.width-sw)/2;}
-        }else if w*sh>h*sw{dw=(h*sw/sh).max(1);dx+=(w-dw)/2}else{dh=(w*sh/sw).max(1);dy+=(h-dh)/2}
-        let blended;
-        let data=if self.transparent{
-            let mut rgb=self.pixels.clone();let backdrop=[(bg>>16)as u8,(bg>>8)as u8,bg as u8];
-            for p in rgb.chunks_exact_mut(4){for j in 0..3{p[j]=((p[j]as u32*p[3]as u32+backdrop[j]as u32*(255-p[3]as u32)+127)/255)as u8;}}blended=rgb;&blended
-        }else{&self.pixels};
-        unsafe{let mode=SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,null_mut());
-            StretchDIBits(dc,dx,dy,dw,dh,sx,sy,sw,sh,data.as_ptr().cast(),&dib(self.width,self.height),DIB_RGB_COLORS,SRCCOPY);SetStretchBltMode(dc,mode);}
-    }
 }
 
 impl State{
@@ -60,7 +30,7 @@ impl State{
             if !self.cards.borrow().is_empty(){return}
             let populated=self.counts.get()[0]>0;
             let (title,detail,glyph)=match page{
-                "clipboard" if populated=>("No matching clipboard items","Try another search or type filter.",Symbol::Search),
+                "clipboard" if populated=>("No matching clipboard items","Try another search or filter.",Symbol::Search),
                 "clipboard"=>("No clipboard history yet","Copy text, links, or an image and Buddy will keep it here on this device.",Symbol::ClipboardCopy),
                 "downloads"=>("No recent downloads.","",Symbol::Download),
                 _ if populated=>("No matching items","Try another search or item type.",Symbol::FolderOpen),
@@ -167,7 +137,7 @@ impl State{
             x if (FILTER..FILTER+6).contains(&x)=>{
                 let idx=(x-FILTER)as usize;rad=16;
                 if idx==self.filter.get(){face=ink;color=bg;border=ink;}
-                if page=="clipboard"{glyph=Some([Symbol::Clipboard,Symbol::Type,Symbol::Link,Symbol::Image][idx.min(3)]);CLIP_FILTERS[idx.min(3)].into()}else{format!("{}  {}",SHELF_FILTERS[idx],self.counts.get()[idx])}
+                if page=="clipboard"{glyph=Some([Symbol::Clipboard,Symbol::Type,Symbol::Link,Symbol::Image,Symbol::Pin][idx]);CLIP_FILTERS[idx].into()}else{format!("{}  {}",SHELF_FILTERS[idx],self.counts.get()[idx])}
             }
             EXTRA_FILTERS=>{
                 if self.filter.get()>=self.hidden_filter.get(){face=ink;color=bg;border=ink;}

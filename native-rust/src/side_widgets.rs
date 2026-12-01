@@ -4,7 +4,7 @@ use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, POINT, RECT},
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED}, Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_SHIFT}, WindowsAndMessaging::*},
+    UI::{Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED}, Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, GetFocus, GetKeyState, SetFocus, GetCapture, SetCapture, ReleaseCapture, VK_CONTROL, VK_SHIFT}, WindowsAndMessaging::*},
 };
 use crate::{core, devices, inline_images::{self, Controls, Placement}, island::{self, Widget}, shell, ui::{wide,window_text}, workspace, Ui};
 
@@ -19,6 +19,12 @@ const CARD_CLASS:&str="BuddyRustSideCard";
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Kind { Camera, Focus, Watch, Note, Clip }
+impl Kind {
+    fn widget(self)->Widget { match self {
+        Self::Camera=>Widget::Camera,Self::Focus=>Widget::Focus,Self::Watch=>Widget::Stopwatch,
+        Self::Note=>Widget::Note,Self::Clip=>Widget::Clipboard,
+    }}
+}
 impl From<&Widget> for Kind {
     fn from(widget:&Widget)->Self {
         match widget { Widget::Camera=>Self::Camera,Widget::Focus=>Self::Focus,
@@ -43,7 +49,7 @@ impl Bounds {
 
 #[derive(Clone,Default,PartialEq)]
 struct Content { id:String,title:String,meta:String,readout:String,body:String,extra:String,
-    image:String,placements:Vec<Placement>,format:Option<String>,progress:u8,running:bool,pinned:bool,has_reminder:bool,kind:String,actions_enabled:bool }
+    image:String,placements:Vec<Placement>,format:Option<String>,progress:u8,running:bool,pinned:bool,kind:String,actions_enabled:bool }
 fn get(r:&[String],n:usize)->&str{r.get(n).map(String::as_str).unwrap_or("")}
 fn number(ui:&Ui,key:&str)->u64{core::setting(ui,key,"0").parse().unwrap_or(0)}
 fn time(ms:u64,precise:bool)->String {
@@ -83,8 +89,6 @@ fn model(ui:&Ui,k:Kind)->Content{
         }
         Kind::Note=>if let Some(row)=core::widget_note(ui){
             m.id=row[0].clone();m.title=row[1].clone();m.body=row[2].clone();m.pinned=row[3]=="1";
-            m.has_reminder=!row[5].is_empty();m.meta=if m.has_reminder {Ui::formatted_note_date(&row[5])}else{"mm/dd/yyyy,  --:-- --".into()};
-            m.extra=Ui::formatted_note_date(&row[6]);
             m.format=inline_images::saved_format(&ui.records,&m.id);
             m.placements=inline_images::placements(row,ui.records.get(&inline_images::offset_key(&row[0])));
         },
@@ -109,10 +113,9 @@ const FOCUS:&[Spec]=&[c!(201,"Open Pomodoro in Buddy",13,12,202,30),c!(202,"Star
     c!(205,"25 Focus",24,175,50,20),c!(206,"5 Short",79,175,42,20),c!(207,"15 Long",126,175,46,20)];
 const WATCH:&[Spec]=&[c!(301,"Open Stopwatch in Buddy",13,12,203,30),c!(302,"Start",24,143,66,27),c!(303,"Lap",95,143,50,27),c!(304,"Reset Stopwatch",150,143,32,27)];
 const NOTE:&[Spec]=&[
-    c!(401,"Open note in Buddy",13,12,160,33),c!(413,"More note actions",356,12,31,33),
-    c!(402,"Pin note",13,55,97,33),c!(403,"Delete note",116,55,100,33),
-    c!(411,"Note title",20,99,289,16),c!(412,"Note body",14,124,372,229),
-    c!(404,"Reminder date and time",13,358,168,25),c!(405,"Remove reminder",186,358,65,25),
+    c!(411,"Note title",19,13,276,20),c!(401,"Open note in Buddy",301,8,26,27),
+    c!(413,"More note actions",331,8,26,27),c!(409,"Turn off note widget",361,8,26,27),
+    c!(412,"Note body",14,45,372,0),
 ];
 const CLIP:&[Spec]=&[
     c!(501,"Open clipboard in Buddy",13,12,194,33),c!(502,"Copy item",16,61,368,105),
@@ -138,11 +141,18 @@ impl Thumbnail {
     }
 }
 struct Card {kind:Kind, handle:HWND,rich:Option<Controls>, controls:Vec<(Spec,HWND)>, data:Content, note_revision:Option<u64>, image:Option<Thumbnail>, unscrolled:Bounds, area:Bounds, scroll_y:i32,watch_sample:Option<(std::time::Instant,u64)>}
+impl Card {
+    fn scroll_limit(&self,scale:f32)->i32 {
+        let natural=match self.kind{Kind::Note=>return 0,Kind::Camera=>40,Kind::Focus=>220,Kind::Watch=>245,Kind::Clip=>230};
+        (map_dip(natural,scale)-self.area.h).max(0)
+    }
+}
 struct Strip {wheel_y:crate::ui::WheelMotion,wheel_x:crate::ui::WheelMotion,handle:HWND,parent:HWND,cards:Vec<Card>, viewport:Bounds, offset:i32, scale:f32, palette:(u32,u32,u32,u32),
     fonts:[HFONT;8], previous:HWND,next:HWND, shown:bool, opacity:u8, nav_bounds:[Bounds;2], notice:Option<(Kind,String,std::time::Instant)>}
 struct Draft {id:String,previous_title:String,previous_body:String,previous_images:Vec<Placement>,previous_format:Option<String>,title:String,body:String,images:Vec<Placement>,format:Option<String>}
 struct Event {id:u16,kind:Kind,identity:String}
 thread_local! {
+    static DRAG:std::cell::Cell<Option<ResizeDrag>>=const{std::cell::Cell::new(None)};
     static STRIP:RefCell<Option<Strip>>=const{RefCell::new(None)};
     static EVENTS:RefCell<VecDeque<Event>>=const{RefCell::new(VecDeque::new())};
     static DRAFT:RefCell<Option<Draft>>=const{RefCell::new(None)};
@@ -201,7 +211,8 @@ impl Strip{
         let h=child(self.handle,CARD_CLASS,match kind{Kind::Camera=>"Camera call controls",Kind::Focus=>"Pomodoro side widget",Kind::Watch=>"Stopwatch side widget",Kind::Note=>"Note side widget",Kind::Clip=>"Clipboard side widget"},0,WS_CLIPCHILDREN,WS_EX_CONTROLPARENT);
         if h.is_null(){return None}
         let rich=if kind==Kind::Note{match Controls::new(h){Ok(editor)=>Some(editor),Err(_)=>{DestroyWindow(h);return None}}}else{None};
-        let controls=specs(kind).iter().map(|&s|{
+        let grip=Spec{id:crate::ui::RESIZE_HANDLE,label:"Resize widget height",x:0,y:0,w:64,h:10};
+        let controls=specs(kind).iter().copied().chain([grip]).map(|s|{
             if s.id==BODY{return (s,rich.as_ref().unwrap().editor);}
             let edit=matches!(s.id,TITLE|BODY|508);
             let styles=if !edit{BS_OWNERDRAW as u32}else if s.id==508{(ES_READONLY|ES_MULTILINE|ES_AUTOVSCROLL)as u32|WS_VSCROLL}else if s.id==BODY{(ES_MULTILINE|ES_WANTRETURN|ES_AUTOVSCROLL)as u32|WS_VSCROLL}else{ES_AUTOHSCROLL as u32};
@@ -293,8 +304,7 @@ impl Strip{
         let mut visible=Vec::new();
         for card in &mut self.cards{
             let mut b=card.unscrolled;b.x-=self.offset;card.area=b;
-            let natural_h=if card.kind==Kind::Camera{40}else{400};
-            card.scroll_y=card.scroll_y.clamp(0,(p(natural_h)-b.h).max(0));
+            card.scroll_y=card.scroll_y.clamp(0,card.scroll_limit(self.scale));
             MoveWindow(card.handle,b.x,b.y,b.w,b.h,0);
             let intersection=b.intersect(viewport);
             ShowWindow(card.handle,if intersection.is_some(){SW_SHOWNA}else{SW_HIDE});
@@ -304,10 +314,14 @@ impl Strip{
                 if !r.is_null(){CombineRgn(region,region,r,RGN_OR);DeleteObject(r);}
             }
             for &(s,h) in &card.controls{
+                if s.id==crate::ui::RESIZE_HANDLE{
+                    MoveWindow(h,(b.w-p(s.w))/2,b.h-p(s.h),p(s.w),p(s.h),0);
+                    continue
+                }
                 let y=p(s.y)-card.scroll_y;
                 if s.id==BODY {if let Some(rich)=&card.rich{
                     let dpi=crate::shell::dpi(card.handle) as f32/96.0;
-                    rich.note_layout(true,crate::chrome::rect(p(s.x),y,p(s.w),p(s.h)),(100.0*self.scale/dpi).round() as _,self.palette,13);
+                    rich.note_layout(true,crate::chrome::rect(p(s.x),y,p(s.w),(b.h-y-p(20)).max(1)),(100.0*self.scale/dpi).round() as _,self.palette,13);
                     continue;
                 }}
                 let x=if s.id==503 && card.data.kind!="image"{305}else{s.x};
@@ -349,10 +363,11 @@ impl Strip{
     }
     unsafe fn ensure(&mut self,index:usize,spec:Spec){
         let c=&mut self.cards[index];let p=|v|map_dip(v,self.scale);
-        let x=c.unscrolled.x+p(spec.x);let right=x+p(spec.w);
+        let grip=spec.id==crate::ui::RESIZE_HANDLE;
+        let x=c.unscrolled.x+if grip{(c.area.w-p(spec.w))/2}else{p(spec.x)};let right=x+p(spec.w);
         if x<self.offset{self.offset=x;}else if right>self.offset+self.viewport.w{self.offset=right-self.viewport.w;}
         let y=p(spec.y);let bottom=y+p(spec.h);
-        if y<c.scroll_y{c.scroll_y=y;}else if bottom>c.scroll_y+c.area.h{c.scroll_y=bottom-c.area.h;}
+        if !grip{if y<c.scroll_y{c.scroll_y=y;}else if bottom>c.scroll_y+c.area.h{c.scroll_y=bottom-c.area.h;}}
         self.layout();
     }
 }
@@ -362,8 +377,7 @@ fn button<'a>(c:&Card,s:Spec)->(&'a str,bool){
         110=>(if d.running{"Pause camera"}else{"Resume live camera"},d.actions_enabled),
         111=>(s.label,d.actions_enabled&&d.kind!="standby"),
         202|302=>(if d.running{"Pause"}else{"Start"},true),303=>("Lap",d.running),
-        402=>(if d.pinned{"Unpin note"}else{"Pin note"},true),
-        405=>(if d.has_reminder{"Remove reminder"}else{""},d.has_reminder),
+
         505=>(if d.pinned{"Unpin"}else{"Pin"},true),
         502=>(match d.kind.as_str(){"image"=>"Copy image","link"=>"Open link",_=>"Copy text"},true),
         503=>(match d.kind.as_str(){"image"=>"Open image","link"=>"Copy link",_=>"Rewrite text"},true),
@@ -520,9 +534,8 @@ unsafe fn paint_card(strip:&Strip,c:&Card,dc:HDC){
             Kind::Note=>{
                 let face=crate::chrome::control(strip.palette);
                 let focused=GetFocus();
-                panel(dc,rect(13,94,301,25),face,if focused==GetDlgItem(c.handle,TITLE as i32){accent}else{edge},p(5));
-                panel(dc,rect(13,123,374,231),face,if c.rich.as_ref().is_some_and(|r|r.editor==focused){accent}else{edge},p(6));
-                print(dc,&content.extra,rect(318,94,69,25).win(),strip.fonts[3],subtle,DT_RIGHT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+                panel(dc,rect(13,8,284,29),face,if focused==GetDlgItem(c.handle,TITLE as i32){accent}else{edge},p(5));
+                panel(dc,Bounds{x:p(13),y:p(44),w:p(374),h:(bounds.h-p(63)).max(1)},face,if c.rich.as_ref().is_some_and(|r|r.editor==focused){accent}else{edge},p(6));
             }
             Kind::Clip=>{
                 panel(dc,rect(15,60,370,139),field,if content.pinned{crate::chrome::mix(surface,accent,105)}else{edge},p(14));
@@ -535,7 +548,7 @@ unsafe fn paint_card(strip:&Strip,c:&Card,dc:HDC){
         }
     }
     if let Some((kind,message,t))=&strip.notice{if *kind==c.kind&&t.elapsed().as_secs()<4{
-        if c.kind==Kind::Camera{line(message,6,20,94,18,0,accent);}else if c.kind==Kind::Note{line(message,14,383,330,15,3,accent);}else if c.kind==Kind::Clip{line(message,16,203,363,19,3,accent);}else{line(message,18,366,280,18,0,accent);}
+        if c.kind==Kind::Camera{line(message,6,20,94,18,0,accent);}else if c.kind==Kind::Note{print(dc,message,Bounds{x:p(14),y:bounds.h-p(18),w:bounds.w/2-p(40),h:p(15)}.win(),strip.fonts[3],accent,DT_SINGLELINE|DT_END_ELLIPSIS);}else if c.kind==Kind::Clip{line(message,16,203,363,19,3,accent);}else{line(message,18,366,280,18,0,accent);}
     }}
 }
 // The entire thumbnail (or text excerpt) is the primary accessible button.
@@ -617,29 +630,21 @@ unsafe fn owner_draw(d:&DRAWITEMSTRUCT){
         let id=d.CtlID as u16;let primary=matches!(id,202|302);
         let enabled=IsWindowEnabled(h)!=0;let hot=crate::chrome::hovered(h);let active=d.itemState&ODS_SELECTED!=0;
         let focus=d.itemState&ODS_FOCUS!=0;
+        if id==crate::ui::RESIZE_HANDLE{
+            fill(d.hDC,r,surface,0);
+            fill(d.hDC,Bounds{x:(r.w-p(40))/2,y:r.h-p(7),w:p(40),h:p(3).max(1)},if focus{accent}else{mix(text,surface,55)},p(2));
+            return
+        }
         if (501..=507).contains(&id){
             if let Some(card)=s.cards.iter().find(|c|c.kind==Kind::Clip){draw_clip_item(s,card,d);}
             return;
         }
-        if matches!(id,401..=405|413){
-            let muted=crate::chrome::mix(surface,text,162);
-            let edge=crate::chrome::mix(surface,text,42);
-            let face=if hot||active{crate::chrome::mix(surface,text,19)}else{crate::chrome::control(s.palette)};
-            fill(d.hDC,r,surface,0);
-            if id==413 && !hot && !focus{return;}
-            panel(d.hDC,r,face,if focus{accent}else{edge},p(6));
-            if matches!(id,404|405|413){
-                use crate::chrome::{icon,Icon};
-                let size=p(14);let cy=(r.h-size)/2;
-                let glyph=match id{404=>Icon::Bell,405=>Icon::BellOff,_=>Icon::More};
-                icon(d.hDC,p(7),cy,size,glyph,if id==404{accent}else{muted},face);
-                let info=if id==404{s.cards.iter().find(|c|c.kind==Kind::Note).map(|c|c.data.meta.as_str()).unwrap_or("")}
-                    else if id==405{"Remove"}else{""};
-                print(d.hDC,info,Bounds{x:p(27),y:0,w:r.w-p(if id==404{47}else{27}),h:r.h}.win(),s.fonts[3],muted,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-                if id==404{icon(d.hDC,r.w-p(19),(r.h-p(12))/2,p(12),Icon::Calendar,muted,face);}
-            } else {
-                print(d.hDC,&window_text(h,100),r.win(),s.fonts[5],text,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
-            }
+        if matches!(id,401|409|413){
+            use crate::chrome::{icon,Icon};
+            let face=if hot || active{crate::chrome::control(s.palette)}else{surface};
+            fill(d.hDC,r,surface,0);panel(d.hDC,r,face,if focus{accent}else{face},p(5));
+            let glyph=match id{401=>Icon::External,409=>Icon::Close,_=>Icon::More};
+            icon(d.hDC,(r.w-p(15))/2,(r.h-p(15))/2,p(15),glyph,if hot{text}else{crate::chrome::muted(s.palette)},face);
             return;
         }
         let caption=match id{PREVIOUS=>"‹".into(),NEXT=>"›".into(),_=>window_text(h,100)};
@@ -729,7 +734,70 @@ unsafe fn print_window(h:HWND,dc:HDC,flags:i32){
     if flags&PRF_CHILDREN!=0{print_children(h,dc);}
     RestoreDC(dc,saved);
 }
+#[derive(Clone,Copy)]
+struct ResizeDrag { hwnd:HWND, widget:Widget, start_y:i32, start_height:i32, height:i32, scale:f32 }
+
+pub(crate) fn widget_height(ui:&Ui,widget:Widget)->i32 {
+    if let Some(d)=DRAG.get().filter(|d|d.widget==widget){return d.height}
+    core::setting(ui,widget.height_key(),"").parse().unwrap_or(widget.default_height())
+}
+unsafe fn resize_target(h:HWND,p:POINT)->Option<(Widget,i32,f32)>{
+    STRIP.with(|s|{
+        let strip=s.try_borrow().ok()?;let strip=strip.as_ref()?;
+        let card=strip.cards.iter().find(|c|c.handle==h)?;
+        let scale=strip.scale;let width=card.area.w;
+        let height=card.area.h;
+        if p.y<height-map_dip(11,scale) || p.y>=height || p.x<map_dip(32,scale) || p.x>=width-map_dip(32,scale){return None}
+        Some((card.kind.widget(),height,scale))
+    })
+}
+fn save_height(ui:&mut Ui,widget:Widget,height:i32) {
+    let old=widget_height(ui,widget);
+    core::set(ui,widget.height_key(),&height.to_string());
+    if let Err(e)=ui.save(){core::set(ui,widget.height_key(),&old.to_string());ui.status(&e);}
+    shell::position(ui);
+}
+unsafe fn resize_input(h:HWND,msg:u32,lp:isize)->bool {
+    let mut point=POINT{x:lp as i16 as i32,y:(lp>>16) as i16 as i32};
+    match msg {
+        WM_SETCURSOR=>{
+            if GetCursorPos(&mut point)==0{return false}
+            ScreenToClient(h,&mut point);
+            if resize_target(h,point).is_none(){return false}
+            SetCursor(LoadCursorW(null_mut(),IDC_SIZENS));true
+        }
+        WM_LBUTTONDOWN=>{
+            let Some((widget,height,scale))=resize_target(h,point)else{return false};
+            ClientToScreen(h,&mut point);SetCapture(h);
+            DRAG.set(Some(ResizeDrag{hwnd:h,widget,start_y:point.y,start_height:height,height:(height as f32/scale).round() as i32,scale}));true
+        }
+        WM_MOUSEMOVE|WM_LBUTTONUP=>{
+            let Some(mut drag)=DRAG.get().filter(|d|d.hwnd==h)else{return false};
+            ClientToScreen(h,&mut point);
+            let (_,limit)=island::scale_and_limit();
+            let height=((drag.start_height+point.y-drag.start_y).min(limit) as f32/drag.scale).round() as i32;
+            let new_height=height.max(drag.widget.min_height());
+            if msg==WM_LBUTTONUP {
+                DRAG.set(None);if GetCapture()==h{ReleaseCapture();}
+                crate::with_ui(|ui|save_height(ui,drag.widget,new_height));
+            }else if drag.height!=new_height{
+                drag.height=new_height;DRAG.set(Some(drag));crate::with_ui(shell::position);
+            }
+            true
+        }
+        WM_CAPTURECHANGED|WM_CANCELMODE|WM_NCDESTROY=>{
+            if DRAG.get().is_some_and(|d|d.hwnd==h){
+                DRAG.set(None);
+                if GetCapture()==h{ReleaseCapture();}
+                if msg!=WM_NCDESTROY{crate::with_ui(shell::position);}
+            }
+            false
+        }
+        _=>false
+    }
+}
 unsafe extern "system" fn procedure(h:HWND,msg:u32,wp:usize,lp:isize)->isize{
+    if resize_input(h,msg,lp){return 1}
     match msg{
         WM_ERASEBKGND=>1,
         WM_PRINT|WM_PRINTCLIENT if wp!=0=>{
@@ -751,6 +819,20 @@ unsafe extern "system" fn procedure(h:HWND,msg:u32,wp:usize,lp:isize)->isize{
         }
         WM_COMMAND=>{
             let mut id=(wp&65535)as u16;
+            if matches!(id,188|189){
+                let target=STRIP.with(|s|{
+                    let strip=s.try_borrow().ok()?;let strip=strip.as_ref()?;
+                    let card=strip.cards.iter().find(|c|c.handle==h)?;
+                    Some((card.kind.widget(),(card.area.h as f32/strip.scale).round() as i32))
+                });
+                if let Some((widget,height))=target{
+                    let (scale,limit)=island::scale_and_limit();
+                    let cap=((limit as f32/scale).round() as i32).max(widget.min_height());
+                    crate::with_ui(|ui|save_height(ui,widget,(height+if id==188{-20}else{20}).clamp(widget.min_height(),cap)));
+                }
+                return 0
+            }
+            if id==crate::ui::RESIZE_HANDLE{return 0}
             if id==inline_images::NOTE_EDITOR{id=BODY;}
             if let Some(action)=inline_images::control_action(id){id=match action{"attach"=>406,"image"=>407,"detach"=>410,"image-size"=>RESIZE_NOTE_IMAGE,_=>id};}
             let notification=(wp>>16)as u16;
@@ -797,7 +879,7 @@ unsafe fn wheel(handle:HWND,msg:u32,delta:i16,keys:usize){
         let line=map_dip(18,s.scale);
         if msg==WM_MOUSEWHEEL&&keys&4==0{
             if let Some(c)=s.cards.iter_mut().find(|c|c.handle==handle||IsChild(c.handle,handle)!=0){
-                let limit=(map_dip(if c.kind==Kind::Camera{40}else{400},s.scale)-c.area.h).max(0);
+                let limit=c.scroll_limit(s.scale);
                 if (delta<0&&c.scroll_y<limit)||(delta>0&&c.scroll_y>0){
                     let dy=s.wheel_y.distance(delta,line,c.area.h);
                     if dy!=0{c.scroll_y=(c.scroll_y+dy).clamp(0,limit);s.layout();}return
@@ -928,7 +1010,7 @@ fn note_action(ui:&mut Ui,mut id:u16)->Result<String,String>{
             if source.is_null(){return Ok(String::new());}
             let mut rect=RECT::default();GetWindowRect(source,&mut rect);
             let menu=CreatePopupMenu();if menu.is_null(){return Ok(String::new());}
-            for (key,name,on) in [(404,"Set reminder…",true),(405,"Clear reminder",!r[5].is_empty()),(408,"Copy note text",true),(409,"Hide widget",true)]{
+            for (key,name,on) in [(402,if r[3]=="1"{"Unpin in Notes"}else{"Pin to top of Notes"},true),(408,"Copy note text",true),(403,"Delete note…",true)]{
                 AppendMenuW(menu,MF_STRING|if on{0}else{MF_GRAYED},key,wide(name).as_ptr());
             }
             let selected=crate::chrome::menu::track(source,menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_RIGHTALIGN,rect.right,rect.bottom,ui.appearance);DestroyMenu(menu);selected as u16
@@ -972,16 +1054,11 @@ fn note_action(ui:&mut Ui,mut id:u16)->Result<String,String>{
         409=>{return hide_note(ui,&r[0]);}
         _=>{}
     }
-    let mut updated=r.clone();
-    match id{
-        402=>updated[3]=if r[3]=="1"{"0"}else{"1"}.into(),
-        404=>{let Some(t)=shell::schedule_reminder(ui)else{return Ok(String::new())};updated[5]=t.to_string();}
-        405=>updated[5].clear(),
-        _=>return Err("Unknown note control.".into())
-    }
-    updated[6]=core::now().to_string();ui.records.get_mut("notes").unwrap()[i]=updated;
+    if id!=402{return Err("Unknown note control.".into())}
+    let notes=ui.records.get_mut("notes").unwrap();
+    notes[i][3]=if r[3]=="1"{"0"}else{"1"}.into();
+    notes[i][6]=core::now().to_string();
     if let Err(e)=ui.save(){ui.records.get_mut("notes").unwrap()[i]=r;return Err(e);}
-    if matches!(id,404|405)&&ui.due_note.as_deref()==Some(&r[0]){ui.due_note=None;}
     if ui.page=="notes"&&!ui.dirty_note{core::render(ui,"notes");}
     Ok("Note updated.".into())
 }
@@ -1076,6 +1153,7 @@ fn action(ui:&mut Ui,event:Event)->Result<String,String>{
 }
 pub fn command(ui:&mut Ui,_wp:usize){
     let events=EVENTS.with(|e|std::mem::take(&mut *e.borrow_mut()));
+    let events_changed_layout=events.iter().any(|e|matches!(e.id,409|507));
     let opening_note=events.iter().any(|e|e.kind==Kind::Note && e.id==401 && accepts(ui,e));
     // Save the main editor under its original ID before committing the side
     // draft. Its conflict check can then protect simultaneous edits to one note.
@@ -1085,7 +1163,7 @@ pub fn command(ui:&mut Ui,_wp:usize){
     // The open command loads the freshly committed widget note exactly once.
     if let Err(e)=flush_note(ui,!opening_note){notify(ui,Kind::Note,e);return;}
     for event in events{let k=event.kind;match action(ui,event){Ok(s)|Err(s)=>notify(ui,k,s)}}
-    sync(ui);
+    if events_changed_layout{shell::model_tick(ui);}else{sync(ui);}
 }
 
 #[cfg(test)]
@@ -1152,7 +1230,7 @@ mod tests {
                 let s=slot.borrow();let s=s.as_ref().unwrap();
                 s.cards.iter().enumerate().flat_map(|(i,c)|c.controls.iter().filter_map(move|&(spec,h)|{
                     let (caption,on)=button(c,spec);
-                    (on&&!caption.is_empty()&&!matches!(spec.id,TITLE|BODY|508)).then_some((i,spec,h))
+                    (on&&!caption.is_empty()&&!matches!(spec.id,TITLE|BODY|508|crate::ui::RESIZE_HANDLE)).then_some((i,spec,h))
                 })).collect::<Vec<_>>()
             });
             let tab_order=STRIP.with(|slot|{

@@ -208,7 +208,7 @@ unsafe fn mask_control(f:&mut Fade,child:HWND){
     }
 }
 pub(crate) fn motion_tools_masked()->bool{FADE.with(|state|state.borrow().header_masked)}
-pub(crate) fn mask_motion_tools(controls:[HWND;7]){
+pub(crate) fn mask_motion_tools(controls:[HWND;6]){
     FADE.with(|state|unsafe{
         let mut f=state.borrow_mut();
         if f.header_masked{return}
@@ -523,7 +523,7 @@ fn run()->Result<(),String>{unsafe{
     let hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_COMPOSITED,class.as_ptr(),wide("Buddy").as_ptr(),WS_POPUP|WS_CLIPCHILDREN,
         0,0,760,520,null_mut(),null_mut(),instance,null());if hwnd.is_null(){return Err("Windows could not create the Buddy window.".into())}
     let mut ui=Ui::new(TypedWindow(hwnd),profile,isolated)?;SetWindowSubclass(ui.detail_box,Some(editor_proc),1,0);
-    for id in [ui::COMPACT,ui::COMPACT_TOOLS]{SetWindowSubclass(GetDlgItem(hwnd,id as i32),Some(compact_proc),2,0);}
+    SetWindowSubclass(GetDlgItem(hwnd,ui::COMPACT as i32),Some(compact_proc),2,0);
     ui.reorder_navigation();ui.navigate("home");core::tick(&mut ui);shell::position(&mut ui);
     if !isolated{WTSRegisterSessionNotification(hwnd,0);shell::tray(&ui,true);if RegisterHotKey(hwnd,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_SPACE as u32)==0{ui.status("Ctrl+Alt+Space is already in use. Open Buddy from its tray icon.");}devices::restore(&ui.profile);}
     DragAcceptFiles(hwnd,1);SetTimer(hwnd,1,1000,None);if ui.expanded{SetTimer(hwnd,2,50,None);}

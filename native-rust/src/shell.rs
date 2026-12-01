@@ -88,8 +88,10 @@ struct Interaction {
     inside_body:bool,
     inside_union:bool,
     side_open_hold:bool,
+    shortcut_point:Option<(i32,i32)>,
     drag:Option<(i32,i32)>,
     resized_height:Option<i32>,
+    last_compact_width:i32,
     last_widgets:Vec<island::Widget>,
 }
 thread_local! {static INTERACTION:RefCell<Interaction>=RefCell::new(Interaction::default());}
@@ -131,16 +133,20 @@ pub fn position(ui:&mut Ui){
     let height=INTERACTION.with(|i|i.borrow().resized_height)
         .unwrap_or_else(||core::setting(ui,"expandedHeight","300").parse().unwrap_or(300));
     let widgets=widget_list(ui);
-    let layout=island::Layout::new(work,x_dpi,ui.zoom,placement,height,&widgets);
+    ui.apply_appearance();
+    let compact_width=ui.compact_width();
+    let layout=island::Layout::sized(work,x_dpi,ui.zoom,placement,height,&widgets,compact_width,|w|
+        side_widgets::widget_height(ui,w));
     let host=layout.host;
     island::configure(layout,ui.expanded);
-    INTERACTION.with(|i|i.borrow_mut().last_widgets=widgets);
+    ui.compact_label();
+    INTERACTION.with(|i|{let mut state=i.borrow_mut();state.last_widgets=widgets;state.last_compact_width=compact_width;});
     unsafe{
         let mut old=RECT::default();GetWindowRect(ui.hwnd.0,&mut old);
         if !island::same_rect(old,host){SetWindowPos(ui.hwnd.0,HWND_TOPMOST,host.left,host.top,host.right-host.left,
             host.bottom-host.top,SWP_NOACTIVATE|SWP_NOOWNERZORDER);}
     }
-    ui.apply_appearance();crate::note_preview::validate(ui);
+    crate::note_preview::validate(ui);
     if island::needs_tick() && reduce_motion(ui){
         island::request(ui.expanded,true);
         unsafe{KillTimer(ui.hwnd.0,MOTION_TIMER);}
@@ -258,7 +264,7 @@ fn change(ui:&mut Ui,open:bool,explicit:bool){
     }
     ui.expanded=open;ui.opened_by_hover=open && !explicit;
     ui.hidden_until=None;ui.suppressed=false;
-    INTERACTION.with(|i|{let mut i=i.borrow_mut();i.left_at=None;if opening{i.pointer_seen=i.inside_union;}if !open{i.pointer_seen=false;i.side_open_hold=false;}});
+    INTERACTION.with(|i|{let mut i=i.borrow_mut();i.left_at=None;if opening{i.pointer_seen=i.inside_union || !explicit || {let mut p=POINT::default();unsafe{GetCursorPos(&mut p)!=0 && belongs_to_island(ui.hwnd.0,WindowFromPoint(p))}};}if !open{i.pointer_seen=false;i.side_open_hold=false;}});
     if opening && ui.pending_widget_note.is_none(){
         let restore_home=ui.collapsed_at.is_some_and(|t|t.elapsed()>=Duration::from_secs(core::setting(ui,"retention","15").parse().unwrap_or(15)));
         if restore_home{ui.navigate("home");}
@@ -295,11 +301,13 @@ fn change(ui:&mut Ui,open:bool,explicit:bool){
 pub fn expand(ui:&mut Ui,value:bool){change(ui,value,true);}
 pub fn expand_from_side(ui:&mut Ui){
     expand(ui,true);
-    if ui.expanded{INTERACTION.with(|i|i.borrow_mut().side_open_hold=true);}
+    if ui.expanded{let mut p=POINT::default();let known=unsafe{GetCursorPos(&mut p)!=0};
+        INTERACTION.with(|i|{let mut i=i.borrow_mut();i.side_open_hold=true;i.shortcut_point=known.then_some((p.x,p.y));i.pointer_seen=true;});}
 }
 pub fn model_tick(ui:&mut Ui){
     let widgets=widget_list(ui);
-    if INTERACTION.with(|i|i.borrow().last_widgets!=widgets){position(ui);}
+    let width=ui.compact_width();
+    if INTERACTION.with(|i|{let i=i.borrow();i.last_widgets!=widgets || i.last_compact_width!=width}){position(ui);}
     else{side_widgets::sync(ui);}
 }
 pub fn step_height(ui:&mut Ui,dips:i32){
@@ -466,27 +474,25 @@ fn foreground_hidden(ui:&Ui)->bool{unsafe{
     rc.left==r.left && rc.right==r.right && rc.top==r.top && rc.bottom==r.bottom
 }}
 fn focus_blocks(ui:&Ui)->bool{unsafe{
-    if ui.dirty_note || ui.page=="rewrite" || ui.read_error.is_some() || GetCapture()==ui.hwnd.0{return true}
+    let capture=GetCapture();
+    if ui.read_error.is_some() || belongs_to_island(ui.hwnd.0,capture){return true}
     let mut thread=GUITHREADINFO::default();thread.cbSize=std::mem::size_of_val(&thread) as u32;
     if GetGUIThreadInfo(0,&mut thread)!=0 &&
         (thread.flags&(GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_INMOVESIZE))!=0 && thread.hwndActive==ui.hwnd.0{return true}
     let foreground=GetForegroundWindow();
-    // Windows can briefly report no foreground window during an activation
-    // change. A private desktop also has no system foreground. Preserve an
-    // actual keyboard focus on our active editor in either case.
     let active=if foreground.is_null(){GetActiveWindow()}else{foreground};
     if active.is_null(){return false}
     if active!=ui.hwnd.0 {
         // File/confirmation/date pickers and Studio/markup windows are owned by
         // Buddy, including windows on its dedicated editor thread.
         let mut pid=0;GetWindowThreadProcessId(active,&mut pid);
-        return pid==GetCurrentProcessId();
+        return pid==GetCurrentProcessId() && IsWindowVisible(active)!=0 && GetAncestor(active,GA_ROOTOWNER)==ui.hwnd.0;
     }
     let focused=GetFocus();
-    if focused.is_null(){return false}
-    let mut text=[0u16;64];let n=GetClassNameW(focused,text.as_mut_ptr(),64);
-    let name=String::from_utf16_lossy(&text[..n.max(0) as usize]).to_ascii_lowercase();
-    name=="edit" || name.starts_with("richedit") || name=="combobox" || name=="combolbox" || name=="sysdatetimepick32"
+    !focused.is_null() && {
+        let mut name=[0u16;64];let n=GetClassNameW(focused,name.as_mut_ptr(),64);
+        String::from_utf16_lossy(&name[..n.max(0) as usize]).eq_ignore_ascii_case("ComboBox") && SendMessageW(focused,CB_GETDROPPEDSTATE,0,0)!=0
+    }
 }}
 impl Interaction {
     fn side_hold(&mut self,body:bool,settled_open:bool)->bool{
@@ -557,6 +563,9 @@ pub fn visibility(ui:&mut Ui,check_foreground:bool){
     let over_buddy=belongs_to_island(ui.hwnd.0,unsafe{WindowFromPoint(screen)});
     let body=over_buddy && island::contains(&island::frame(),local.x,local.y);
     let union=body || (over_buddy && side_widgets::contains_screen_point(screen.x,screen.y));
+    INTERACTION.with(|i|{let mut state=i.borrow_mut();if state.side_open_hold && state.shortcut_point.is_some_and(|(x,y)|(x-screen.x).abs()>3 || (y-screen.y).abs()>3){
+        state.side_open_hold=false;state.pointer_seen=true;
+    }});
     pointer_at(ui,body,union);
 }
 pub fn copy_text(ui:&Ui,text:&str)->Result<(),String>{unsafe{

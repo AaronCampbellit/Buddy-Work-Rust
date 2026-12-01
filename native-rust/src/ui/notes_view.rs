@@ -19,6 +19,7 @@ const ROW_PIN: u16 = 2803;
 const ROW_DELETE: u16 = 2804;
 const AUTOSAVE: u16 = 2805;
 const LIST_MENU: u16 = 2806;
+const WIDGET: u16 = 2807;
 const ROW_HEIGHT: i32 = 61;
 const LEFT: u32 = DT_VCENTER | DT_SINGLELINE | DT_LEFT;
 const RIGHT: u32 = DT_VCENTER | DT_SINGLELINE | DT_RIGHT;
@@ -51,6 +52,7 @@ pub(crate) fn note_date(stamp: &str) -> String {
 }
 
 pub(super) struct NoteControls {
+    widget: Handle,
     close: Handle,
     schedule: Handle,
     dismiss: Handle,
@@ -69,6 +71,7 @@ struct Layout {
     reminder: RECT,
     dismiss: RECT,
     more: RECT,
+    widget: RECT,
 }
 
 
@@ -102,27 +105,34 @@ impl Ui {
         let p = |n: i32| (n as f32 * self.scale()).round() as i32;
         let area = RECT { left: island.left+p(30), right: island.right-p(30), top: island.top+p(88), bottom: island.bottom-p(17) };
         let available = (area.right-area.left).max(0);
-        let side_width = ((available as f32 * (0.58 / 2.18)).round() as i32).max(p(222)).min(available);
+        let side_width = (available / 4).min(p(180));
         let sidebar = RECT { right: area.left+side_width, ..area };
-        let add = rect(sidebar.right-p(10+89), area.top, p(89), p(29));
+        let add = rect(sidebar.right-p(40), area.top, p(30), p(29));
         let search = RECT { right: add.left-p(6), bottom: area.top+p(29), ..area };
         let list = RECT { top: area.top+p(35), right: sidebar.right-p(10), ..sidebar };
         let detail = RECT { left: sidebar.right+p(11), top: area.top+p(6), ..area };
         let close = rect(detail.right-p(27), detail.top, p(27), p(25));
-        let stamp = self.note_stamp();
-        let dc = unsafe { GetDC(self.hwnd.0) };
-        let stamp_width=chrome::label_width(dc,&stamp,self.fonts[8],mix(self.appearance.0,self.appearance.2,162));
-        unsafe { ReleaseDC(self.hwnd.0, dc); }
-        let updated = rect(close.left-p(7)-stamp_width, detail.top, stamp_width, p(25));
-        let title = RECT { right: updated.left-p(7), bottom: detail.top+p(25), ..detail };
-        let body = RECT { top: title.bottom+p(4), bottom: area.bottom-p(33), ..detail };
         let remove = self.edited_row().is_some_and(|r| !r[5].is_empty());
-        let dismiss = rect(area.right-p(65), area.bottom-p(29), p(65), p(25));
-        let reminder_right = if remove { dismiss.left-p(5) } else { area.right };
-        let reminder = rect((reminder_right-p(168)).max(detail.left+p(34)), area.bottom-p(29),
-            (reminder_right-detail.left-p(34)).clamp(1, p(168)), p(25));
-        let more = rect(detail.left, area.bottom-p(29), p(27), p(25));
-        Layout { sidebar, search, add, list, detail, title, updated, close, body, reminder, dismiss, more }
+        let detail_width = detail.right-detail.left;
+        let compact = detail_width < p(420);
+        let stacked = detail_width < p(295);
+        let reminder_top = if stacked { close.bottom+p(4) } else { detail.top };
+        let controls_end = if stacked { detail.right } else { close.left-p(5) };
+        let dismiss_width = p(if compact { 27 } else { 65 });
+        let dismiss = rect(controls_end-dismiss_width,reminder_top,dismiss_width,p(25));
+        let reminder_end = if remove { dismiss.left-p(5) } else { controls_end };
+        let reminder_width = p(if compact { 145 } else { 168 }).min(reminder_end-detail.left);
+        let reminder = rect(reminder_end-reminder_width,reminder_top,reminder_width,p(25));
+        let title = RECT { right: if stacked { close.left } else { reminder.left }-p(6), bottom:close.bottom, ..detail };
+        let body = RECT { top:reminder.bottom+p(4), bottom:area.bottom-p(33), ..detail };
+        let more = rect(detail.left,area.bottom-p(29),p(27),p(25));
+        let widget=rect(more.right+p(5),more.top,p(108).min((detail.right-more.right-p(5)).max(0)),p(25));
+        let updated = RECT { left:widget.right+p(7), right:detail.right, ..more };
+        Layout { sidebar, search, add, list, detail, title, updated, close, body, reminder, dismiss, more, widget }
+    }
+
+    fn editing_widget_note(&self)->bool {
+        self.active_note.as_deref()==Some(core::setting(self,"noteWidget","")) && core::setting(self,"widgets","on")=="on"
     }
 
     fn note_stamp(&self) -> String {
@@ -150,10 +160,7 @@ impl Ui {
         let g=self.note_geometry(if frame.animating{frame.expanded_body}else{self.body()});
         let batch=ChildLayout::new(frame.animating);
         if stamp_changed {
-            let r=self.note_title_bounds(g.title);
-            batch.place(self.input_box,true,r.left,r.top,r.right-r.left,r.bottom-r.top);
-            let header=RECT{right:g.updated.right,..g.title};
-            unsafe{InvalidateRect(self.hwnd.0,&header,0);}
+            unsafe{InvalidateRect(self.hwnd.0,&g.updated,0);}
         }
         if list_changed {self.update_sidebar_visibility(&batch,g.list);}
         batch.apply();
@@ -163,7 +170,7 @@ impl Ui {
     pub(super) fn layout_notes(&self, visible: bool, island: RECT) {
         if !visible {
             if let Some(c) = self.note_controls.get() {
-                for h in [c.close, c.schedule, c.dismiss] { show(h, false); }
+                for h in [c.close, c.schedule, c.dismiss, c.widget] { show(h, false); }
                 unsafe {
                     if !RemovePropW(self.note_list, wide("BuddyNoteList").as_ptr()).is_null() {
                         SendMessageW(self.input_box, WM_SETFONT, self.fonts[0] as _, 0);
@@ -187,7 +194,7 @@ impl Ui {
                 SetWindowSubclass(self.images.editor, Some(note_edit_proc), 0xB062, 0);
                 SetWindowSubclass(self.search_box, Some(note_edit_proc), 0xB062, 0);
             }
-            NoteControls { close: button("Close note editor", CLOSE), schedule: button("Reminder date and time", SCHEDULE), dismiss: button("Remove reminder", DISMISS) }
+            NoteControls { widget:button("Show as widget", WIDGET), close: button("Close note editor", CLOSE), schedule: button("Reminder date and time", SCHEDULE), dismiss: button("Remove reminder", DISMISS) }
         });
         let g = self.note_geometry(island);
         let p = |n: i32| (n as f32 * self.scale()).round() as i32;
@@ -207,6 +214,9 @@ impl Ui {
         move_to(self.input_box, self.note_title_bounds(g.title), edit);
         for h in self.buttons.iter().skip(1) { show(*h, false); }
         move_to(c.close, g.close, edit);
+        let name=if self.editing_widget_note(){"Hide widget"}else{"Show as widget"};
+        if window_text(c.widget,64)!=name{label(c.widget,name);}
+        move_to(c.widget,g.widget,edit);
         move_to(c.schedule, g.reminder, edit);
         move_to(c.dismiss, g.dismiss, edit && remove);
         move_to(self.more_go, g.more, edit || self.last_removed.is_some());
@@ -216,7 +226,7 @@ impl Ui {
 
     pub(super) fn note_tab_stops(&self) -> Vec<Handle> {
         let mut items = vec![self.search_box, self.buttons[0], self.list, self.input_box];
-        if let Some(c) = self.note_controls.get() { items.extend([c.close, self.images.editor, c.schedule, c.dismiss]); }
+        if let Some(c) = self.note_controls.get() { items.extend([c.schedule, c.dismiss, c.close, self.images.editor, c.widget]); }
         items.push(self.more_go);
         items
     }
@@ -301,20 +311,22 @@ impl Ui {
             }
             return true;
         }
-        if di.CtlType != ODT_BUTTON || !matches!(id, CLOSE|SCHEDULE|DISMISS|MORE_GO) {return false;}
+        if di.CtlType != ODT_BUTTON || !matches!(id, CLOSE|SCHEDULE|DISMISS|MORE_GO|WIDGET) {return false;}
         let hot = chrome::hovered(di.hwndItem) || di.itemState & ODS_SELECTED != 0;
         let face = if hot {mix(bg,ink,23)} else if id == SCHEDULE {control(self.appearance)} else {bg};
         fill(dc,r,bg);
-        panel(dc,r,p(6),face,if focus {accent} else if id==SCHEDULE||id==DISMISS {edge} else {face});
+        panel(dc,r,p(6),face,if focus {accent} else if matches!(id,SCHEDULE|DISMISS|WIDGET) {edge} else {face});
         let cy = (r.top+r.bottom)/2;
-        let glyph = match id { CLOSE=>Icon::Close, SCHEDULE=>Icon::Bell, DISMISS=>Icon::BellOff, _=>Icon::More };
-        let x = if matches!(id,SCHEDULE|DISMISS){r.left+p(7)}else{(r.left+r.right-p(16))/2};
+        let glyph = match id { WIDGET=>Icon::Widgets, CLOSE=>Icon::Close, SCHEDULE=>Icon::Bell, DISMISS=>Icon::BellOff, _=>Icon::More };
+        let x = if matches!(id,SCHEDULE|WIDGET) || (id==DISMISS && r.right-r.left>p(32)){r.left+p(7)}else{(r.left+r.right-p(16))/2};
         icon(dc,x,cy-p(7),p(14),glyph,if id==SCHEDULE {accent} else if hot {ink} else {muted},face);
-        if id == SCHEDULE {
-            let stamp = self.edited_row().filter(|r|!r[5].is_empty()).map(|r|note_date(&r[5])).unwrap_or_else(||"mm/dd/yyyy   --:-- --".into());
+        if id==WIDGET {
+            text(dc,RECT{left:x+p(20),..r},&window_text(di.hwndItem,64),self.fonts[3],ink,LEFT);
+        } else if id == SCHEDULE {
+            let stamp = self.edited_row().filter(|r|!r[5].is_empty()).map(|r|note_date(&r[5])).unwrap_or_else(||"Set reminder".into());
             text(dc,RECT{left:x+p(20),right:r.right-p(22),..r},&stamp,self.fonts[8],muted,LEFT);
             icon(dc,r.right-p(19),cy-p(6),p(12),Icon::Calendar,muted,face);
-        } else if id == DISMISS {
+        } else if id == DISMISS && r.right-r.left>p(32) {
             text(dc,RECT{left:x+p(18),..r},"Remove",self.fonts[8],muted,LEFT);
         }
         true
@@ -352,6 +364,9 @@ impl Ui {
                 core::note_rows(self); self.layout();
                 crate::shell::focus(if self.note_ids.is_empty(){self.buttons[0]}else{self.list});
             }
+            WIDGET if code==BN_CLICKED as u16 => {
+                self.run_action(if self.editing_widget_note(){"hide-widget"}else{"widget"});
+            }
             SCHEDULE|DISMISS if code==BN_CLICKED as u16 => self.run_action(if id==SCHEDULE{"schedule"}else{"dismiss"}),
             ROW_PIN|ROW_DELETE|LIST_MENU => {
                 let index = code as usize;
@@ -368,9 +383,11 @@ impl Ui {
                 if self.active_note.as_ref()!=Some(&target) { return true; }
                 self.run_action(key);
                 if previous!=Some(target) {
+                    let pin_scroll=if key=="pin"{self.note_scroll_anchor()}else{None};
                     if let Some(prev)=previous {
                         if let Some(i)=self.note_ids.iter().position(|n|n==&prev){self.select_row(i);self.run_action("select");}
                     }else{self.active_note=None;core::note_rows(self);self.layout();}
+                    self.restore_note_scroll(pin_scroll);
                 }
             }
             MORE_GO if code==BN_CLICKED as u16 => {

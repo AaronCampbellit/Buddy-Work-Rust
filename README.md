@@ -6,9 +6,17 @@ Buddy keeps notes, clipboard history, downloads, timers, and device controls in 
 
 **[Download for Windows x64][setup]** · [Portable ZIP][portable] · [Release notes and checksums][release]
 
-**0.1.1-beta.58** · 24.16 MB installer · about 45.66 MB installed on Windows 11 x64
+**Published release 0.1.1-beta.58** · 24.16 MB installer · about 45.66 MB installed on Windows 11 x64
 
 [Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
+
+## On main since beta.58
+
+The compact island fits its contents. By default it shows the date and time. Starting a focus timer or the stopwatch adds its readout alongside the clock, and both can appear together. Stopping them shrinks the island again. Moving the pointer away collapses an unpinned island even when a text field has focus. Open the island to reach the notification bell.
+
+Home shows the selected note’s name once, in the dropdown. In Notes, the narrower selector leaves more room to edit, and the reminder date and remove button sit beside the title. Clipboard now has a **Pinned** filter that works with search. Virtual camera previews appear directly in the studio.
+
+The downloads above are the published beta.58 packages. To get these changes from this branch, [build Buddy on Windows](#build-from-source).
 
 ## What changed in beta.58
 
@@ -87,20 +95,21 @@ Open a clipboard image in **Image markup**. Use the editor to crop, annotate, or
 
 ## Notes and side widgets
 
-**Widgets** holds the Pomodoro timer, stopwatch, laps, and side-widget pickers. A pinned note stays editable beside the compact island. A pinned clipboard image keeps its preview and actions within reach.
+**Widgets** holds the Pomodoro timer, stopwatch, laps, and side-widget pickers. Drag a widget’s bottom edge to adjust its height, or focus its resize handle and press the up or down arrow. Buddy remembers a separate height for each widget.
 
 <p>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/widgets-current.png"><img src="docs/screenshots/widgets-current.png" width="840" alt="Widgets showing a focus countdown, completed sessions, a stopwatch and lap times"></a>
 </p>
 
-### Pin a note
+### Pin a note or show it as a widget
 
-1. Open **Notes** and choose **New note**. Type a title and body. Buddy saves your edits automatically.
-2. Open **Widgets** in the island header. Under **Side widgets**, choose your note, then collapse the island.
-3. Edit the title or body directly in the widget. Press **Ctrl+V** or right-click and choose **Paste** to insert an image at the cursor. The widget saves as you edit. Choose **Open note in Buddy** to continue in the main editor.
+1. In **Notes**, use the pin on a note’s row to bring it into view in the pinned group at the top of the list.
+2. To keep a note beside the clock, select it and choose **Show as widget** below the editor. Collapse the island to see it.
+3. Edit the title or body directly in the widget. Press **Ctrl+V** to paste an inline image. Use the open icon to continue editing in **Notes**, where you can also set or remove a reminder.
+4. Choose **×** in the widget header to save pending edits and turn the widget off. You can also choose **Hide widget** in Notes.
 
 <p>
-  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/rich-pinned-note.png"><img src="docs/screenshots/rich-pinned-note.png" width="390" alt="Editable pinned note in dark mode with readable body text, a colored inline image, a map link, and a reminder field"></a>
+  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/rich-pinned-note.png"><img src="docs/screenshots/rich-pinned-note.png" width="390" alt="Note widget with an editable title, inline image, map link, compact header controls, and bottom resize handle"></a>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/pinned-clipboard.png"><img src="docs/screenshots/pinned-clipboard.png" width="390" alt="Pinned clipboard widget showing the map palette and clipboard actions"></a>
 </p>
 
@@ -132,6 +141,8 @@ The physical **Camera** page separates framing from picture adjustments. These s
 </p>
 
 ### Virtual camera studio
+
+Choose **Show preview** to see the draft inside the studio. Standby, camera input, and output previews also appear there.
 
 Choose a **Background**, add a **Name & logo**, or configure **Picture-in-picture**. The **Standby**, **Saved scenes**, and **Camera & output** tabs handle what viewers see between calls and which source supplies the video.
 

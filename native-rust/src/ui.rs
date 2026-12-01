@@ -24,7 +24,7 @@ use widgets_page::WidgetsPage;
 use island_view::*;
 
 pub(crate) const RESIZE_HANDLE:u16=187;
-pub(crate) fn workspace_child(id:i32)->bool { !matches!(id,105|108|180..=183|187) }
+pub(crate) fn workspace_child(id:i32)->bool { !matches!(id,105|180..=183|187) }
 pub(crate) const NAV:u16=100;
 pub(crate) const LIST:u16=101;
 const INACTIVE_LIST:u16=109;
@@ -33,7 +33,6 @@ pub(crate) const DETAIL:u16=103;
 pub(crate) const COMPACT:u16=105;
 pub(crate) const MORE:u16=106;
 pub(crate) const MORE_GO:u16=107;
-pub(crate) const COMPACT_TOOLS:u16=108;
 pub(crate) const ACTION:u16=300;
 const PRIMARY:usize=4;
 pub(crate) const PAGES:&[(&str,&str)]=&[
@@ -152,7 +151,7 @@ pub struct Ui {
     pub(crate) note_list_model:Option<(u64,String)>,note_list:Handle,utility_list:Handle,
     pub(crate) last_removed:Option<crate::core::DeletedNote>,pub(crate) actions:Vec<(&'static str,&'static str)>,
     navigation:Vec<&'static str>,pub(crate) nav:Handle,pub(crate) list:Handle,pub(crate) input_box:Handle,pub(crate) detail_box:Handle,
-    title:Handle,input_label:Handle,detail_label:Handle,notice:Handle,more:Handle,more_go:Handle,compact:Handle,compact_tools:Handle,
+    title:Handle,input_label:Handle,detail_label:Handle,notice:Handle,more:Handle,more_go:Handle,compact:Handle,
     last_header:Option<HeaderText>,
     pub(crate) images:inline_images::Controls,
     workspaces_page:[std::cell::OnceCell<workspaces_page::WorkspacesPage>;2],
@@ -171,9 +170,9 @@ pub struct Ui {
     buttons:Vec<Handle>,fonts:Vec<HFONT>,pub(crate) appearance:(u32,u32,u32,u32),font_size:i32,pub(crate) monitor_dpi:u32,pub(crate) zoom:i32,pub(crate) quitting:bool,
 }
 impl Ui{
-    // Front to back. The compact body paints behind its notification button.
-    pub(crate) fn motion_controls(&self)->[Handle;7]{
-        [self.resize,self.header[3],self.header[2],self.header[1],self.header[0],self.compact_tools,self.compact]
+    // Front to back for painting and hit testing during transitions.
+    pub(crate) fn motion_controls(&self)->[Handle;6]{
+        [self.resize,self.header[3],self.header[2],self.header[1],self.header[0],self.compact]
     }
     pub(crate) fn new(hwnd:HWND,profile:PathBuf,isolated:bool)->Result<Self,String>{
         let (records,read_error)=match storage::load(&profile){Ok(s)=>(s,None),Err(e)=>(Default::default(),Some(e))};
@@ -204,11 +203,10 @@ impl Ui{
         };
         let more_go=button("More actions",MORE_GO);
         let compact=button("Open island",COMPACT);
-        let compact_tools=button("Recent notifications",COMPACT_TOOLS);
         let tabs=TABS.iter().enumerate().map(|(i,(_,name,_))|button(name,TAB+i as u16)).collect();
         let header=HEADER.iter().enumerate().map(|(i,(_,name,_))|button(name,HEAD+i as u16)).collect::<Vec<_>>();
         let collapse=button("Collapse island",COLLAPSE);
-        install_header_tips(hwnd.0,&header,compact_tools,collapse);
+        install_header_tips(hwnd.0,&header,collapse);
         let resize=button("Resize Buddy height",RESIZE_HANDLE);
         let home_pick=button("Choose home workspace",HOME_PICK);
         let search_box=child("EDIT","",SEARCH,WS_TABSTOP|ES_AUTOHSCROLL as u32,0);
@@ -222,7 +220,7 @@ impl Ui{
         let home_note=records.get("settings").and_then(|rows|rows.iter().find(|r|r.first().is_some_and(|k|k=="homeNote"))).and_then(|r|r.get(1)).cloned();
         Ok(Self{hwnd,profile,records,page:"home",isolated,pending_widget_note:None,pending_page:None,read_error,paused:false,expanded:isolated,collapsed_at:None,opened_by_hover:false,
             hidden_until:None,camera_check:Instant::now(),call_state:None,locked:false,suppressed:false,new_note:false,dirty_note:false,due_note:None,active_note:None,search:String::new(),note_ids:vec![],note_list_model:None,note_list,utility_list:list,
-            last_removed:None,actions:vec![],navigation:PAGES.iter().map(|p|p.0).collect(),nav,list,input_box,detail_box,title,input_label,detail_label,notice,more,more_go,compact,compact_tools,buttons,
+            last_removed:None,actions:vec![],navigation:PAGES.iter().map(|p|p.0).collect(),nav,list,input_box,detail_box,title,input_label,detail_label,notice,more,more_go,compact,buttons,
             last_header:None,images,home_images:Default::default(),widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),card_selection:Default::default(),card_detail:Default::default(),preferences:Default::default(),diagnostics:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,monitor_dpi:crate::shell::dpi(hwnd.0),zoom:100,quitting:false})
     }
     fn widgets_page(&self)->&WidgetsPage{
@@ -387,7 +385,6 @@ impl Ui{
         else if id==LIST && code==LBN_DBLCLK as u16 && matches!(self.page,"quick"|"files"|"downloads"|"clipboard"|"markup"){self.run_action("activate");}
         else if id==LIST && (code==LBN_SELCHANGE as u16 || code==LBN_DBLCLK as u16){self.run_action("select");}
         else if (id==INPUT||id==DETAIL||id==inline_images::NOTE_EDITOR) && self.page=="notes"{if code==EN_CHANGE as u16 && self.active_note.is_some(){self.dirty_note=true;}if code==EN_KILLFOCUS as u16 && self.dirty_note{self.save_note_edits();}}
-        else if id==COMPACT_TOOLS {notification_popup::toggle(self);}
         else if id==COMPACT {crate::shell::expand(self,true);}
         else if id==MORE_GO{let n=unsafe{SendMessageW(self.more,CB_GETCURSEL,0,0)};if n>=0{if let Some(&(key,_))=self.actions.get(n as usize+PRIMARY){self.run_action(key);}}}
         else if id>=ACTION && id<ACTION+PRIMARY as u16 {if let Some(&(key,_))=self.actions.get((id-ACTION) as usize){self.run_action(key);}}
