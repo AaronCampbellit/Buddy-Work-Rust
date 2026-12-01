@@ -8,15 +8,24 @@ Buddy keeps notes, clipboard history, downloads, timers, and device controls in 
 
 **0.1.1-beta.58** · 24.16 MB installer · about 45.66 MB installed on Windows 11 x64
 
-[Windows control audit](docs/beta58-control-audit.md) · [Watch the diagnostics walkthrough][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
+[Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
 
 ## What changed in beta.58
 
 **Updates and diagnostics** now shows what Buddy captured. Start a 15-second recording, use another page, and come back to see the CSV filename, memory use, CPU time, and handle count. **Open reports folder** takes you to the saved CSV. The update checker shows when a download is available.
 
-The **Media** page now shows the current track and the controls the player supports. **Read image text** remembers the image when you leave the page, so you can return and rescan it. Notes has a clearer search hint and a visible menu for note actions. Settings now keeps capture feedback visible and uses Buddy’s colors and scale for its own dialogs. The Appearance swatches and slider stay visible as the island animates.
+The **Media** page now shows the current track and the controls the player supports. **Read image text** remembers the image when you leave the page, so you can return and rescan it. Notes has a clearer search hint and a visible menu for note actions. Image sizing commands also work in the pinned-note widget. Settings now keeps capture feedback visible and uses Buddy’s colors and scale for its own dialogs. The Appearance swatches and slider stay visible as the island animates.
 
 ## Workspaces
+
+<details>
+<summary><strong>See all 17 workspaces on the beta.58 Windows test VM</strong></summary>
+
+Read left to right. The rows show Home, Notes, and Quick Access • File shelf, Clipboard, and Image markup • Read image text, Downloads, and Timers • Media, Notifications, and Audio • Camera, Virtual camera studio, and AI Rewrite • Settings and Diagnostics. Device pages show the VM’s available devices.
+
+[![All 17 Buddy workspaces captured on Windows 11, arranged three per row](docs/screenshots/beta58-workspaces.png)](docs/screenshots/beta58-workspaces.png)
+
+</details>
 
 **Quick Access** keeps apps, websites, files, and folders on one shelf. **Clipboard** keeps a searchable history of text, links, and images. Open any screenshot at full size.
 
@@ -53,7 +62,7 @@ The **Workspaces** menu follows Buddy’s appearance. Use the arrow keys to brow
 
 ## File shelf and Downloads
 
-Filter the shelf to **Files** to see linked originals and saved copies. **Downloads** shows recent files with their sizes and actions to open them or reveal them in Explorer.
+Filter the shelf to **Files** to see linked originals and saved copies. **Downloads** shows recent files with their sizes and actions to open them or reveal them in Explorer. Choosing **Delete saved copy** moves the Buddy-managed copy to the Windows Recycle Bin.
 
 <p>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/file-shelf.png"><img src="docs/screenshots/file-shelf.png" width="390" alt="The Files filter on the shelf, showing a linked route brief and a saved copy of a trail sign"></a>
@@ -205,3 +214,5 @@ Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x
 [portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
 [release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.58
+
+[pages-video]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Workspaces.mp4

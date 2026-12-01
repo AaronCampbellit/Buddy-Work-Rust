@@ -160,13 +160,49 @@ pub(super) fn thumbnail(path:&Path)->Result<Bitmap,String>{
     result
 }
 
+// Rust returns a verbatim path from canonicalize. The Windows shell accepts
+// ordinary drive or UNC paths when constructing an IShellItem for recycling.
+fn shell_item_path(canonical:&Path)->PathBuf{
+    use std::path::{Component,Prefix};
+    let mut parts=canonical.components();
+    let Some(Component::Prefix(prefix))=parts.next()else{return canonical.to_owned()};
+    let mut shell=match prefix.kind(){
+        Prefix::VerbatimDisk(letter)=>PathBuf::from(format!("{}:\\",char::from(letter))),
+        Prefix::VerbatimUNC(server,share)=>{
+            let mut root=OsString::from(r"\\");root.push(server);root.push(r"\");root.push(share);root.push(r"\");PathBuf::from(root)
+        }
+        _=>return canonical.to_owned(),
+    };
+    for part in parts{if let Component::Normal(name)=part{shell.push(name);}}
+    shell
+}
+
+#[cfg(test)]
+#[test]
+fn recycle_shell_handles_drive_and_unc_names(){
+    for (canonical,expected) in [
+        (r"\\?\C:\Buddy Saved Files\item-1\café.txt",r"C:\Buddy Saved Files\item-1\café.txt"),
+        (r"\\?\UNC\server\work files\item-2\résumé.png",r"\\server\work files\item-2\résumé.png"),
+        (r"\\server\work files\item-3\report.txt",r"\\server\work files\item-3\report.txt"),
+    ]{assert_eq!(shell_item_path(Path::new(canonical)),Path::new(expected));}
+}
+
 pub(super) fn recycle(hwnd:HWND,path:&Path)->Result<(),String>{
     use windows::{core::HSTRING,Win32::{Foundation::HWND as Window,System::Com::{CoCreateInstance,CLSCTX_INPROC_SERVER},UI::Shell::*}};
     unsafe{
         let op:IFileOperation=CoCreateInstance(&FileOperation,None,CLSCTX_INPROC_SERVER).map_err(|e|e.to_string())?;
         op.SetOwnerWindow(Window(hwnd)).map_err(|e|e.to_string())?;
         op.SetOperationFlags(FOFX_RECYCLEONDELETE|FOFX_ADDUNDORECORD|FOFX_EARLYFAILURE|FOF_NOERRORUI|FOF_SILENT|FOF_WANTNUKEWARNING).map_err(|e|e.to_string())?;
-        let item:IShellItem=SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()),None).map_err(|e|e.to_string())?;
+        let shell_path=shell_item_path(path);
+        let item:IShellItem=SHCreateItemFromParsingName(&HSTRING::from(shell_path.as_os_str()),None).map_err(|e|e.to_string())?;
+        // Check the item actually parsed by the shell against the canonical
+        // path already verified to be under the managed shelf.
+        let parsed=item.GetDisplayName(SIGDN_FILESYSPATH).map_err(|e|e.to_string())?;
+        let parsed_path=OsString::from_wide(parsed.as_wide());
+        CoTaskMemFree(parsed.0.cast());
+        if std::fs::canonicalize(parsed_path).map_err(|e|e.to_string())?!=path{
+            return Err("Windows selected a different item. The saved copy was kept.".into());
+        }
         op.DeleteItem(&item,None).map_err(|e|e.to_string())?;
         op.PerformOperations().map_err(|e|e.to_string())?;
         if op.GetAnyOperationsAborted().map_err(|e|e.to_string())?.as_bool()||path.exists(){return Err("Windows did not move the saved copy to the Recycle Bin.".into());}

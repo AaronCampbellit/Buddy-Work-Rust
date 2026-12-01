@@ -455,6 +455,23 @@ mod history_tests{
                 assert_eq!(fs::read(&moved).unwrap(),b"kept");
                 assert_eq!(fs::read(&source).unwrap(),b"kept");
 
+                files::add(ui,vec![source.clone()],true).unwrap();
+                let copy=PathBuf::from(&ui.records["files"][0][0]);
+                let before=ui.records["files"].clone();
+                // Permit reads but deny deletion, like an editor holding a
+                // file open. A rejected recycle must roll back the saved list.
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ,FILE_SHARE_WRITE};
+                let held=fs::OpenOptions::new().read(true).share_mode((FILE_SHARE_READ|FILE_SHARE_WRITE).0).open(&copy).unwrap();
+                assert!(card_action(ui,"files",Some(0),"trash").is_err());
+                assert_eq!(ui.records["files"],before);
+                assert_eq!(crate::storage::load(dir).unwrap()["files"],before);
+                assert!(copy.is_file());drop(held);
+                card_action(ui,"files",Some(0),"trash").unwrap();
+                assert!(!copy.exists());
+                assert!(crate::storage::load(dir).unwrap()["files"].is_empty());
+                assert_eq!(fs::read(&source).unwrap(),b"kept");
+
                 let downloads=dir.join("Downloads");fs::create_dir(&downloads).unwrap();
                 let download=downloads.join("report.txt");fs::write(&download,"old").unwrap();
                 refresh_downloads(ui,&mut files::Downloads::default(),&downloads).unwrap();

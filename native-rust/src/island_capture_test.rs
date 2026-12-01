@@ -1109,7 +1109,28 @@ fn home_note_images_keep_the_size_of_each_paste(){
         size_menu(restored,edit,12,32,b'v');
         with_ui(|u|u.navigate("home"));
         read_ui(|u|check(u,ImageSize::Preview)).unwrap();
+        with_ui(|u|{core::set(u,"noteWidget","ref");u.save().unwrap();});
         close_app(restored);
+
+        // The collapsed card receives the editor's posted command before the
+        // island owner commits it. Exercise both steps through the actual menu.
+        let pinned=create_app(&profile,false,&[island::Widget::Note]);
+        let strip=FindWindowW(wide("BuddyRustSideWidgets").as_ptr(),null());
+        let card=FindWindowExW(strip,null_mut(),wide("BuddyRustSideCard").as_ptr(),null());
+        let editor=GetDlgItem(card,inline_images::NOTE_EDITOR as i32);
+        assert!(!editor.is_null());
+        for key in [b'f',b'w',b'v'] {
+            // Full size can add a scrollbar and change the available fit width.
+            let mut area=RECT::default();SendMessageW(editor,0xb2,0,&mut area as *mut _ as _);
+            let expected=match key{b'f'=>ImageSize::Full,b'w'=>ImageSize::Width((area.right-area.left-1) as u32),_=>ImageSize::Preview};
+            size_menu(card,editor,12,32,key);
+            SendMessageW(pinned,side_widgets::MESSAGE,0,0);
+            let saved=storage::load(&profile).unwrap();
+            let images=inline_images::placements(&saved["notes"][0],saved.get(&inline_images::offset_key("ref")));
+            assert_eq!(images[0].size,expected,"pinned note image size after menu key {}",key as char);
+            assert_eq!(images[1].size,ImageSize::Preview,"only the selected paste should resize");
+        }
+        close_app(pinned);
     });
     fs::remove_dir_all(profile).unwrap();
 }
