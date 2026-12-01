@@ -4,7 +4,7 @@ mod effects;
 mod helper;
 mod input_picker;
 pub(crate) use input_picker::{InputList,InputOptions};
-pub(crate) use studio::{choose_input,input_labels};
+pub(crate) use studio::{choose_input,input_labels,output_failure,output_status};
 mod key_picker;
 mod ocr;
 mod physical;

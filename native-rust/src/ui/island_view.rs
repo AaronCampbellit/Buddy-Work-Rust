@@ -312,10 +312,14 @@ impl Ui {
         self.layout_workspaces(open && workspaces_page::handles(self.page),widget_bounds);
         self.layout_editors(open && editor_views::handles(self.page),widget_bounds);
         self.layout_preferences(open && self.page=="settings",widget_bounds);
-        self.layout_device_view(open && matches!(self.page,"audio"|"camera"|"studio"|"notifications"),widget_bounds);
         let issue=self.read_error.is_some() || unsafe{!GetPropW(self.notice,wide("BuddyIssue").as_ptr()).is_null()};
-        let notice_y = if utility { bottom-p(51) } else { bottom-p(18) };
-        place(self.notice,utility || (open && issue),left,notice_y,inner-p(12),p(17));
+        // Leave room outside the studio's scroll pane for startup and setup errors.
+        let studio_issue=open && self.page=="studio" && issue;
+        let notice_height=if studio_issue{p(38)}else{p(17)};
+        let device_bounds=if studio_issue{RECT{bottom:widget_bounds.bottom-notice_height-p(4),..widget_bounds}}else{widget_bounds};
+        self.layout_device_view(open && matches!(self.page,"audio"|"camera"|"studio"|"notifications"),device_bounds);
+        let notice_y=if utility{bottom-p(51)}else{bottom-notice_height-p(1)};
+        place(self.notice,utility || (open && issue),left,notice_y,inner-p(12),notice_height);
         batch.apply();
         if !frame.animating {
             let mut focus_order=Vec::new();

@@ -3,7 +3,7 @@ use crate::chrome::{self,Icon};
 use std::{cell::{Cell,RefCell},sync::mpsc::{self,Receiver,TryRecvError}};
 use crate::devices::{InputList,InputOptions};
 pub(crate) const CAMERA_OPTIONS_READY:u32=WM_APP+67;
-struct InputRequest{list:InputList,anchor:Handle,reply:Receiver<Result<InputOptions,String>>}
+struct InputRequest{list:InputList,start_output:bool,anchor:Handle,reply:Receiver<Result<InputOptions,String>>}
 
 use super::scroll_pane::ScrollPane;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc,RemoveWindowSubclass,SetWindowSubclass};
@@ -46,7 +46,7 @@ unsafe extern "system" fn device_canvas(hwnd:Handle,msg:u32,wp:usize,lp:isize,id
     });}
     if msg==WM_PAINT{EndPaint(hwnd,&ps);}0
 }
-pub(super) struct DevicesView{pane:ScrollPane,height:Cell<i32>,page:Cell<&'static str>,buttons:Vec<Handle>,preview_host:Handle,output:Cell<bool>,selected:Cell<usize>,picture:Cell<bool>,section:Cell<usize>,input_request:RefCell<Option<InputRequest>>}
+pub(super) struct DevicesView{pane:ScrollPane,height:Cell<i32>,page:Cell<&'static str>,buttons:Vec<Handle>,preview_host:Handle,output:Cell<bool>,selected:Cell<usize>,picture:Cell<bool>,section:Cell<usize>,output_label:Cell<&'static str>,input_request:RefCell<Option<InputRequest>>}
 impl DevicesView{
     fn index(&self,page:&str)->usize{match page{"camera"=>2,"studio"=>3,_=>usize::from(self.output.get())}}
 }
@@ -69,7 +69,7 @@ impl Ui{
             unsafe{SetWindowSubclass(pane.hwnd,Some(device_canvas),VIEWPORT as usize,0);}
             let preview_host=add(pane.hwnd,"STATIC","Camera preview",3480,WS_CLIPCHILDREN,0,self.fonts[0]);
             let buttons=NAMES.iter().enumerate().map(|(i,(name,_))|super::preferences::button(if fixed(i){self.hwnd.0}else{pane.hwnd},name,BASE+i as u16,self.fonts[0])).collect();
-            DevicesView{pane,preview_host,buttons,height:Cell::new(0),page:Cell::new(""),output:Cell::new(false),selected:Cell::new(usize::MAX),picture:Cell::new(false),section:Cell::new(0),input_request:RefCell::new(None)}
+            DevicesView{pane,preview_host,buttons,height:Cell::new(0),page:Cell::new(""),output:Cell::new(false),selected:Cell::new(usize::MAX),picture:Cell::new(false),section:Cell::new(0),output_label:Cell::new("Off"),input_request:RefCell::new(None)}
         });
         if v.page.replace(self.page)!=self.page{v.input_request.borrow_mut().take();v.pane.reset();}
         let p=|x|self.px(x);let logical=|px:i32|(px as f32/self.scale()).round()as i32;
@@ -125,8 +125,10 @@ impl Ui{
                 "studio"=>{
                     let footer=total-32;let (sections,dy)=section_rows(w);
                     let col=(w-34)/2;let sec=v.section.get();let (running,dirty,device)=devices::studio_state();
-                    place(17,w-136,47,111,27,Some(if running{"Stop virtual camera"}else{"Start virtual camera"}));
-                    unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(v.buttons[17],(running||!device.is_empty())as _);}
+                    v.output_label.set(devices::output_status());
+                    let finding=v.input_request.borrow().as_ref().is_some_and(|r|r.start_output);
+                    place(17,w-166,47,155,27,Some(if finding{"Finding camera…"}else if running{"Stop virtual camera"}else{"Start virtual camera"}));
+                    unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(v.buttons[17],(!finding)as _);}
                     for (i,(x,y)) in sections.into_iter().enumerate(){place(23+i,x,y,SECTION_WIDTHS[i],26,None);}
                     place(29,11,114+dy,99,24,None);place(30,w-220,footer+2,96,25,None);place(31,w-115,footer+2,99,25,None);
                     unsafe{for b in [30,31]{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(v.buttons[b],dirty as _);}}
@@ -155,6 +157,15 @@ impl Ui{
             }
         }
         for (h,used)in v.buttons.iter().zip(used){if !used{show(*h,false)}}
+    }
+    pub(crate) fn refresh_studio_output(&self){
+        if !self.expanded || self.page!="studio"{return}
+        if let Some(view)=self.devices_view.get(){
+            if view.output_label.get()!=devices::output_status(){
+                if let Some(message)=devices::output_failure(){self.error(&message)}else{self.layout();}
+                unsafe{InvalidateRect(view.pane.hwnd,std::ptr::null(),0);}
+            }
+        }
     }
     pub(super) fn device_tab_stops(&self)->Vec<Handle>{self.devices_view.get().map(|v|{
         // The island orders its direct children. Windows enters the scroll pane
@@ -206,11 +217,10 @@ impl Ui{
                 t(control_x,95+control_y,w-control_x-7,27,if live{"Select a camera control to adjust its value."}else{"Preview is off. Start it to check the image and available controls."},3,muted,DT_WORDBREAK);
                 t(control_x,119+control_y,w-control_x-7,24,"Camera adjustments also affect other apps using this camera.",3,muted,DT_WORDBREAK);
             }else{
-                let (running,dirty,_)=devices::studio_state();let col=(w-34)/2;let footer=height-32;let dy=section_rows(w).1;
+                let (_,dirty,_)=devices::studio_state();let col=(w-34)/2;let footer=height-32;let dy=section_rows(w).1;
                 chrome::panel(dc,a(0,38,w,height-36),p(8),field,edge);
                 t(11,45,170,30,"Virtual camera",1,ink,left);
-                t(w-203,46,64,28,if running{"Live"}else{"Off"},3,muted,DT_RIGHT|DT_SINGLELINE);
-                t(117,112+dy,col-111,25,"Preview off",3,muted,left);
+                t(w-242,46,70,28,v.output_label.get(),3,muted,DT_RIGHT|DT_SINGLELINE);
                 let preview=a(11,143+dy,col,(footer-148-dy).max(1));chrome::panel(dc,preview,p(8),bg,bg);
                 chrome::fill(dc,a(11,footer-6,w-22,1),edge);t(11,footer,(w-272).min(219),29,if dirty{"Unsaved changes"}else{"Saved on this device"},3,muted,left);
             }
@@ -275,11 +285,11 @@ impl Ui{
                         self.run_action(key);
                     }
                 }}
-            17=>self.run_action(if devices::studio_state().0{"stop"}else{"start"}),19=>self.switch_page("home"),_=>{}
+            17=>if devices::studio_state().0{self.run_action("stop")}else{self.start_input_picker("start",anchor)},19=>self.switch_page("home"),_=>{}
         }true
     }
     fn advanced_studio(&mut self,anchor:Handle,key:&str,name:&str){
-        if matches!(key,"inventory"|"modes"){self.start_input_picker(key,anchor);return}
+        if matches!(key,"inventory"|"modes"|"start"){self.start_input_picker(key,anchor);return}
         let collection=match key{
             "sources"|"screens"|"scenes"=>Some(key),
             "set"|"asset"|"remove-asset"=>Some("effects"),
@@ -298,21 +308,22 @@ impl Ui{
         if !self.expanded||self.paused||self.locked||self.suppressed{
             self.error("Open Buddy and resume services for device controls.");return
         }
-        let list=if key=="inventory"{InputList::Cameras}else{
+        let start_output=key=="start";
+        let list=if key!="modes"{InputList::Cameras}else{
             let id=devices::studio_state().2;
             if id.is_empty(){self.error("Choose a camera before selecting an input format.");return}
             InputList::Formats(id)
         };
-        if v.input_request.borrow().as_ref().is_some_and(|r|r.list==list){return}
+        if v.input_request.borrow().as_ref().is_some_and(|r|r.list==list && r.start_output==start_output){return}
         let (sender,reply)=mpsc::channel();let hwnd=self.hwnd.0 as usize;
         let work=list.clone();
-        v.input_request.replace(Some(InputRequest{list,reply,anchor}));
+        v.input_request.replace(Some(InputRequest{list,start_output,reply,anchor}));
         self.status("");self.layout();
         std::thread::spawn(move||{
             if sender.send(work.options()).is_ok(){unsafe{PostMessageW(hwnd as _,CAMERA_OPTIONS_READY,0,0);}}
         });
     }
-    pub(crate) fn finish_input_picker(&self){
+    pub(crate) fn finish_input_picker(&mut self){
         let Some(v)=self.devices_view.get() else{return};
         let (request,options)={
             let mut slot=v.input_request.borrow_mut();let Some(r)=slot.as_ref() else{return};
@@ -325,15 +336,29 @@ impl Ui{
         self.layout();
         if self.page!="studio" || !self.expanded || self.paused || self.locked || self.suppressed{return}
         let options=match options{Ok(options)=>options,Err(error)=>{self.error(&error);return}};
-        let names=options.iter().map(|(_,name)|name.clone()).collect::<Vec<_>>();
-        if let Some(n)=self.choose(request.anchor,&names){
-            if let Some((id,name))=options.get(n){
-                match devices::choose_input(&self.profile,&request.list,id,name){
-                    Ok(())=>self.status(&format!("Selected {name}.")),Err(error)=>self.error(&error),
-                }
-                self.layout();
-            }
+        // Start may reuse the chosen camera or the only input on a new profile.
+        // If a saved camera disappeared, let the user choose its replacement.
+        let current=devices::studio_state().2;
+        let selected=if request.start_output {
+            options.iter().position(|(id,_)|*id==current)
+                .or_else(||(current.is_empty() && options.len()==1).then_some(0))
+        }else{None};
+        let choice=selected.or_else(||{
+            let names=options.iter().map(|(_,name)|name.clone()).collect::<Vec<_>>();
+            self.choose(request.anchor,&names)
+        });
+        let Some((id,name))=choice.and_then(|index|options.get(index)) else{return};
+        if request.start_output{
+            let start=v.buttons[17];
+            label(start,"Starting camera…");
+            unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(start,0);UpdateWindow(start);}
         }
+        let result=devices::choose_input(&self.profile,&request.list,id,name).and_then(|()|{
+            if request.start_output{devices::action(self,"studio","start")}
+            else{Ok(format!("Selected {name}."))}
+        });
+        match result{Ok(s)=>self.status(&s),Err(error)=>self.error(&error)}
+        self.layout();
     }
     fn device_volume(&mut self){
         self.run_action("select");if let Some(val)=crate::shell::prompt(self,"Volume","Volume from 0 to 100",&self.input()){self.set_input(&val);self.run_action("volume");}
@@ -366,7 +391,8 @@ mod input_tests{
             let pane=GetDlgItem(hwnd,VIEWPORT as _);
             let button=|n|GetDlgItem(pane,i32::from(BASE)+n);
             SendMessageW(button(28),BM_CLICK,0,0);
-            let camera=button(16);let format=button(35);assert_ne!(GetWindowLongW(camera,GWL_STYLE) as u32&WS_VISIBLE,0);
+            let camera=button(16);let format=button(35);
+            assert_ne!(IsWindowEnabled(button(17)),0,"Start can select an input on a fresh profile");assert_ne!(GetWindowLongW(camera,GWL_STYLE) as u32&WS_VISIBLE,0);
             assert_eq!(IsWindowEnabled(format),0);
             let respond=|button:Handle,rows:Result<InputOptions,String>,timer:usize|{
                 SendMessageW(button,BM_CLICK,0,0);
@@ -397,6 +423,11 @@ mod input_tests{
                 assert_ne!(GetPropW(ui.notice,wide("BuddyIssue").as_ptr()) as usize,0);
             });
             let inventory=||vec![("cam-1".into(),"Desk camera".into()),("cam-2".into(),"Studio camera".into())];
+            // Starting with multiple inputs must allow canceling without capturing.
+            respond(button(17),Ok(inventory()),92);
+            assert!(devices::studio_state().2.is_empty());
+            assert!(!devices::studio_state().0);
+            assert_ne!(IsWindowEnabled(button(17)),0);
             respond(camera,Ok(inventory()),92);
             assert_eq!(IsWindowEnabled(format),0);
             respond(camera,Ok(inventory()),91);

@@ -6,7 +6,7 @@ Buddy keeps notes, clipboard history, downloads, timers, and device controls in 
 
 **[Download for Windows x64][setup]** · [Portable ZIP][portable] · [Release notes and checksums][release]
 
-**0.1.1-beta.55** · 24.13 MB installer · about 45.60 MB installed on Windows 11 x64
+**0.1.1-beta.56** · 24.14 MB installer · about 45.61 MB installed on Windows 11 x64
 
 [Beta.54 performance and usability scorecard](docs/quality-review.md) · [Watch the beta.54 Windows walkthrough][walkthrough]
 
@@ -107,6 +107,8 @@ Switch between **Input** and **Output** to manage microphones and playback devic
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/audio-output.png"><img src="docs/screenshots/audio-output.png" width="390" alt="Devices with the Output tab selected and no connected playback devices"></a>
 </p>
 
+In **Virtual camera**, choose **Start virtual camera** to use your selected input. On a first start, Buddy uses the only connected camera or asks which one to use. If Windows needs the shared Buddy Camera component, Start offers its one-time installation. Once the output is running, choose **Buddy Camera (Windows Virtual Camera)** in your calling app.
+
 The physical **Camera** page separates framing from picture adjustments. These screenshots show both control panels with the preview off.
 
 <p>
@@ -185,7 +187,7 @@ When you switch tabs, Buddy presents the next page and its toolbar together. Ret
 
 Windows lists the app as **Buddy** in Start and Installed apps. If another edition already owns the Buddy Start shortcut, this edition adds **Buddy** in the **Buddy-Work-Rust** Start menu folder.
 
-The installer runs under your Windows user account and is unsigned. The app folder uses about 45.60 MB, including 24.54 MB of camera files and 12.23 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data. The release also includes an unsigned MSIX for organizations that sign and deploy their own packages. [All downloads and SHA-256 checksums][release]
+The installer runs under your Windows user account and is unsigned. The app folder uses about 45.61 MB, including 24.54 MB of camera files and 12.23 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data. The release also includes an unsigned MSIX for organizations that sign and deploy their own packages. [All downloads and SHA-256 checksums][release]
 
 Windows encrypts saved notes and clipboard history for the current user. OCR runs on your device. Reading other apps’ notifications requires Windows consent, and registering the optional virtual camera can require administrator approval. [Feature permissions](native-rust/README.md#features-and-access)
 
@@ -193,7 +195,7 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.55/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.55/Buddy-Portable-x64.zip
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.56/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.56/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.54/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.55
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.56

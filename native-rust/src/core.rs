@@ -430,6 +430,7 @@ pub fn tick(ui:&mut Ui){
         let request=ui.camera_check.elapsed()>=std::time::Duration::from_secs(5);
         if request{ui.camera_check=std::time::Instant::now();}
         ui.call_state=crate::devices::poll_activity(request);
+        ui.refresh_studio_output();
     }
     let notification=due_title(ui).map(|title|format!("Reminder · {}",title)).or_else(crate::activity::compact_preview);let compact=[clock,timer,widget,ui.call_state.clone().unwrap_or_default()].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join("   ·   ");ui.compact_label(if ui.paused{"Buddy paused"}else{notification.as_deref().unwrap_or(&compact)});
 }

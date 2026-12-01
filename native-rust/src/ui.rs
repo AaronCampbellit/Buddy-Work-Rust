@@ -345,7 +345,7 @@ impl Ui{
     }
     pub(crate) fn run_action(&mut self,key:&str){
         let page=self.page;
-        if page=="studio" && matches!(key,"inventory"|"modes"){
+        if page=="studio" && matches!(key,"inventory"|"modes"|"start"){
             self.start_input_picker(key,self.hwnd.0);return
         }
         let result=match page{"audio"|"camera"|"studio"|"ocr"=>devices::action(self,page,key),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::action(self,page,key),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::action(self,page,key),_=>core::action(self,page,key)};

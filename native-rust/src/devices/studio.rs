@@ -78,7 +78,43 @@ impl Studio {
         let mut args=vec![if available{"--run-available"}else{"--run"}.to_owned(),device,mode.to_string()];
         if available{let values=output(&s["output"])?;for n in values{args.push(n.to_string())}}
         args.push(file.0.to_string_lossy().into());if available{args.push(if s["cameraEnabled"]==true{"1"}else{"0"}.into());}
-        let mut c=helper::Producer::start(&helper::installed()?,&args)?;self.snapshot=helper::accepted(c.read(15)?)?;self.status_reply=None;self.child=Some(helper::CameraSession::new(c));self.retries=0;self.retry_at=None;Ok(())
+        let mut c=helper::Producer::start(&helper::installed()?,&args)?;
+        let snapshot=helper::accepted(c.read(15)?)?;
+        if let Some(error)=capture_error(&snapshot){c.close(self.state["available"]==true);return Err(error)}
+        self.snapshot=snapshot;self.status_reply=None;self.child=Some(helper::CameraSession::new(c));
+        self.retries=0;self.retry_at=None;Ok(())
+    }
+    fn start_output(&mut self,ui:&Ui,keep_available:bool)->Result<String,String>{
+        let persistent=self.state["available"]==true;
+        if keep_available && persistent{return Err("Buddy Camera is already available for calls.".into())}
+        let mut next=self.current();
+        next["available"]=(persistent||keep_available).into();
+        next["cameraEnabled"]=true.into();
+        self.ensure_consent(ui,&next["effects"],"Start output")?;
+        let live=self.alive();
+        if live {
+            if !persistent || self.state["cameraEnabled"]==true{return Err("Camera output is already enabled.".into())}
+            let switched=next["device"]!=self.state["device"] || next["mode"]!=self.state["mode"];
+            let old=self.state.clone();
+            if switched{self.commit_output(next.clone(),true)?;}
+            let result=self.send("camera-on").and_then(|_|self.persist(next));
+            if let Err(error)=result{
+                let _=self.send("camera-off");
+                if switched{self.commit_output(old,true)?;}
+                return Err(error)
+            }
+        }else{
+            if !component_ready()? && !install_component(ui,"Install Buddy Camera and start virtual output? Windows will request administrator permission.")?{
+                return Err("Camera setup was canceled. Choose Start virtual camera to try again.".into())
+            }
+            self.launch(&next).map_err(|error|format!("Buddy Camera could not start. {error}"))?;
+            if let Err(error)=self.persist(next){
+                self.close(persistent);
+                if keep_available{let _=helper::query(&helper::installed()?,&["--remove-available"],15);}
+                return Err(error)
+            }
+        }
+        Ok(status(&self.snapshot))
     }
     fn recover_available(&mut self,force:bool)->Result<(),String>{
         if self.state["available"]!=true||self.alive(){return Ok(());}
@@ -186,8 +222,7 @@ impl Studio {
             }};let pixels=preview_png(&r)?;crate::workspace::view_png(ui,&pixels)?;return Ok("Camera preview opened.".into());
         }
         "freeze"|"resume"|"standby"=>return self.send(key).map(|v|status(&v)),
-        "start"|"available"=>{if self.state["available"]==true{return Err("Remove existing call availability before starting another output.".into());}let mut s=self.current();s["available"]=(key=="available").into();s["cameraEnabled"]=true.into();self.ensure_consent(ui,&s["effects"],"Start output")?;self.launch(&s)?;
-            if let Err(e)=self.persist(s){self.close(false);if key=="available"{let _=helper::query(&helper::installed()?,&["--remove-available"],15);}return Err(e);} }
+        "start"|"available"=>return self.start_output(ui,key=="available"),
         "unavailable"=>{if self.state["available"]!=true{return Ok("Call availability is already off.".into());}self.close(false);helper::query(&helper::installed()?,&["--remove-available"],15)?;let mut s=self.state.clone();s["available"]=false.into();self.persist(s)?;}
         "stop" if self.state["available"]!=true=>{self.close(false);}
         "off"|"on"|"stop"=>{if self.state["available"]!=true{return Err("Enable call availability first.".into());}let on=key=="on";let old=self.state.clone();let mut s=old.clone();s["cameraEnabled"]=on.into();
@@ -197,12 +232,28 @@ impl Studio {
         "retry"=>{if self.state["available"]!=true{return Err("Enable call availability first.".into());}if self.alive(){self.send("resume")?;}else{self.recover_available(true)?;}}
         "switch"=>{if !self.alive(){return Err("Start the virtual camera first.".into());}let s=self.current();self.commit_output(s,true)?;}
         "output"=>{let parts:Vec<_>=ui.input().split(['x','×','@','/',' ']).filter(|x|!x.is_empty()).map(|n|n.parse::<u32>()).collect::<Result<_,_>>().map_err(|_|"Enter width x height @ fps, e.g. 1280x720@30.")?;let mut p=parts;if p.len()==3{p.push(1);}let v=json!(p);output(&v)?;if self.state["available"]==true{return Err("Remove call availability before choosing the output format.".into());}let mut s=self.state.clone();s["output"]=v;self.persist(s)?;return Ok("Output format saved.".into());}
-        "install"=>{if self.alive(){return Err("Stop camera output before installing.".into());}if !confirm(ui,"Install or upgrade Buddy Camera for this computer? Windows will request administrator permission."){return Ok("Installation canceled.".into());}
-            helper::query(&helper::installer()?,&["--install"],120)?;return Ok("Camera component installed.".into());}
+        "install"=>{if self.alive(){return Err("Stop camera output before installing.".into());}return Ok(if install_component(ui,"Install or upgrade Buddy Camera for this computer? Windows will request administrator permission.")?{"Camera component installed."}else{"Installation canceled."}.into());}
         _=>return Err("Unknown camera action.".into()),
         }
         Ok(status(&self.snapshot))
     }
+}
+fn component_ready()->Result<bool,String>{
+    let Ok(exe)=helper::installed() else{return Ok(false)};
+    Ok(helper::query(&exe,&["--status"],15)?["installed"]==true)
+}
+fn install_component(ui:&Ui,prompt:&str)->Result<bool,String>{
+    if !confirm(ui,prompt){return Ok(false)}
+    helper::query(&helper::installer()?,&["--install"],120)?;
+    if !component_ready()?{return Err("Buddy Camera registration did not complete. Run camera setup again.".into())}
+    Ok(true)
+}
+fn capture_error(snapshot:&Value)->Option<String>{
+    (snapshot["state"]=="error").then(||snapshot["message"].as_str().filter(|s|!s.is_empty())
+        .unwrap_or("Windows could not read frames from the selected camera.").to_owned())
+}
+pub(crate) fn output_failure()->Option<String>{
+    STUDIO.with(|slot|capture_error(&slot.try_borrow().ok()?.as_ref()?.snapshot))
 }
 fn status(v:&Value)->String{format!("Camera {} · {} calling applications{}",v["state"].as_str().unwrap_or("ready"),v["consumers"].as_u64().unwrap_or(0),v["message"].as_str().map(|s|format!(" · {s}")).unwrap_or_default())}
 fn valid_id(v:&Value)->Result<String,String>{v.as_str().filter(|s|!s.is_empty()&&s.len()<=4096&&!s.chars().any(char::is_control)).map(str::to_owned).ok_or("Choose a connected input camera.".into())}
@@ -275,8 +326,19 @@ pub(crate) fn input_labels()->(String,String){
         (camera.into(),format)
     }))).unwrap_or_else(||("Choose camera…".into(),"Automatic".into()))
 }
+pub(crate) fn output_status()->&'static str{
+    STUDIO.with(|slot|{
+        let Ok(slot)=slot.try_borrow() else{return "Off"};
+        let Some(st)=slot.as_ref().filter(|st|st.child.as_ref().is_some_and(|c|c.alive())) else{return "Off"};
+        match st.snapshot["state"].as_str(){
+            Some("idle")=>"Ready",Some("starting")=>"Starting",Some("live")=>"Live",
+            Some("disabled"|"stopped")=>"Off",Some("frozen")=>"Frozen",Some("standby")=>"Standby",
+            Some("error")=>"Error",_=>"Active",
+        }
+    })
+}
 pub(super) fn draft_state()->(bool,bool,String){
-    STUDIO.with(|s|s.try_borrow().ok().and_then(|s|s.as_ref().map(|st|(st.child.is_some(),st.draft!=st.state["effects"]||st.assets!=st.state["assets"],st.input.device.clone()))).unwrap_or_default())
+    STUDIO.with(|s|s.try_borrow().ok().and_then(|s|s.as_ref().map(|st|(st.child.as_ref().is_some_and(|c|c.alive()) && (st.state["available"]!=true || st.state["cameraEnabled"]==true),st.draft!=st.state["effects"]||st.assets!=st.state["assets"],st.input.device.clone()))).unwrap_or_default())
 }
 
 #[cfg(test)]
