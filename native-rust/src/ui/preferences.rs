@@ -1,5 +1,6 @@
 use super::{*, scroll_pane::ScrollPane};
 use crate::chrome::{self,Icon};
+use super::slider::{ISLAND_SCALE,SCALE_ID as SCALE};
 use std::cell::Cell;
 use windows_sys::Win32::{Foundation::RECT,UI::Controls::{DRAWITEMSTRUCT,ODS_FOCUS,ODS_NOFOCUSRECT}};
 
@@ -24,7 +25,6 @@ pub(super) struct Preferences{
 pub(super) fn button(parent:Handle,name:&str,id:u16,font:HFONT)->Handle{
     let h=add(parent,"BUTTON",name,id,WS_TABSTOP|(BS_NOTIFY|BS_OWNERDRAW) as u32,0,font);chrome::install_button(h);h
 }
-fn caption(h:Handle,value:&str){if window_text(h,2048)!=value{label(h,value)}}
 fn row_height(key:&str)->i32{match key{"heading"=>20,"description"=>32,"space"=>13,_=>40}}
 impl Preferences{
     fn new(ui:&Ui)->Self{
@@ -56,8 +56,12 @@ impl Ui{
             return;
         }
         if let Some(a)=v.appearance.get(){a.hide();}
-        let message=window_text(self.notice,4096);
-        let feedback_row=v.feedback_row.get().filter(|(group,_)|*group==v.category.get()&&!message.trim().is_empty()).map(|row|row.1);
+        let (update_message,download)=activity::update_feedback();
+        let selected=v.feedback_row.get().filter(|(group,_)|*group==v.category.get()).map(|row|row.1);
+        let message=if selected.and_then(|i|v.section().get(i)).is_some_and(|r|r.0=="update"){
+            update_message
+        }else{window_text(self.notice,4096)};
+        let feedback_row=selected.filter(|_|!message.trim().is_empty());
         show(v.feedback,feedback_row.is_some());
         let rows=v.section();let height=rows.iter().map(|r|row_height(r.0)).sum::<i32>()+26+if feedback_row.is_some(){39}else{0};
         let w=v.content.layout(self,bounds,height);
@@ -75,6 +79,7 @@ impl Ui{
             if plain{show(v.values[i],false)}else{
                 let label=if boolean{title}else if value.is_empty(){"Choose…"}else{value};
                 caption(v.values[i],label);
+                unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(v.values[i],(key!="download" || download.is_some()) as _);}
                 v.content.place(self,v.values[i],w-right-8,y+1,right,30);
             }y+=ht;
             if feedback_row==Some(i){
@@ -156,7 +161,6 @@ const MOVE_START:u16=3606;
 const MODE_START:u16=3614;
 const PALETTE_START:u16=3617;
 const REDUCE:u16=3623;
-const SCALE:u16=3624;
 const LAST_AP:u16=SCALE;
 const AP_HEIGHT:i32=689;
 const COLORS:[(&str,&str,&str);4]=[
@@ -183,10 +187,11 @@ struct Appearance{
     frame:Handle,
     actions:Vec<Handle>,
     scale:Handle,
+    adjusting_scale:Cell<bool>,
 }
 impl Appearance {
     fn new(ui:&Ui,pane:&ScrollPane)->Self{
-        use windows_sys::Win32::UI::Controls::{InitCommonControlsEx,INITCOMMONCONTROLSEX,ICC_BAR_CLASSES,TBS_NOTICKS};
+        use windows_sys::Win32::UI::Controls::{InitCommonControlsEx,INITCOMMONCONTROLSEX,ICC_BAR_CLASSES,TBS_FIXEDLENGTH};
         let frame=add(pane.hwnd,"STATIC","Appearance settings",AP_FRAME,WS_DISABLED|0x000D,0,ui.fonts[0]); // SS_OWNERDRAW
         let mut actions=Vec::new();
         for id in CUSTOM_START..SCALE{
@@ -201,15 +206,10 @@ impl Appearance {
             actions.push(button(pane.hwnd,name,id,ui.fonts[0]));
         }
         unsafe{InitCommonControlsEx(&INITCOMMONCONTROLSEX{dwSize:std::mem::size_of::<INITCOMMONCONTROLSEX>()as _,dwICC:ICC_BAR_CLASSES});}
-        let scale=add(pane.hwnd,"msctls_trackbar32","Island scale",SCALE,WS_TABSTOP|TBS_NOTICKS,0,ui.fonts[0]);
-        unsafe {
-            SendMessageW(scale,0x406,1,75|(175<<16)); // TBM_SETRANGE
-            SendMessageW(scale,0x417,0,5); // TBM_SETLINESIZE (arrows)
-            SendMessageW(scale,0x415,0,10); // TBM_SETPAGESIZE
-            windows_sys::Win32::UI::Shell::SetWindowSubclass(scale,Some(scale_input),1,0);
-            SetWindowPos(frame,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-        }
-        Self{frame,actions,scale}
+        let scale=add(pane.hwnd,"msctls_trackbar32","Island scale",SCALE,WS_TABSTOP|TBS_FIXEDLENGTH,0,ui.fonts[0]);
+        ISLAND_SCALE.configure(scale,1,2);
+        unsafe{SetWindowPos(frame,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}
+        Self{frame,actions,scale,adjusting_scale:Cell::new(false)}
     }
     fn hide(&self){for &h in self.actions.iter().chain([&self.frame,&self.scale]){show(h,false);}}
     fn action(&self,id:u16)->Handle {self.actions[(id-CUSTOM_START) as usize]}
@@ -238,9 +238,13 @@ impl Appearance {
             place(PALETTE_START+i,min,552,max-min-5,36);
         }
         place(REDUCE,w-30,605,26,30);
-        let scale=core::setting(ui,"scale","100").parse::<i32>().unwrap_or(100);
-        unsafe{SendMessageW(self.scale,0x405,1,scale as _);} // TBM_SETPOS
-        pane.place(ui,self.scale,w-209,646,151,27);
+        if !self.adjusting_scale.get(){
+            let value=slider::interface_scale(ui);
+            ISLAND_SCALE.set(self.scale,value);
+            caption(self.scale,&format!("Island scale, {value}%"));
+        }
+        pane.place(ui,self.scale,w-209,646,151,32);
+        slider::size_thumb(ui,self.scale);
     }
     fn draw(&self,ui:&Ui,di:&DRAWITEMSTRUCT)->bool{
         let p=|n|ui.px(n);let id=di.CtlID as u16;let dc=di.hDC;let r=di.rcItem;
@@ -274,7 +278,7 @@ impl Appearance {
                 label_at(0,y,w-p(180),27,label,ui.fonts[4],ink);
             }
             for y in [510,594,637]{chrome::fill(dc,chrome::rect(0,p(y),w,p(1)),divider);}
-            let value=core::setting(ui,"scale","100");
+            let value=ISLAND_SCALE.read(self.scale);
             chrome::text(dc,chrome::rect(w-p(54),p(646),p(50),p(27)),&format!("{value}%"),ui.fonts[0],ink,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
             return true;
         }
@@ -319,18 +323,22 @@ impl Appearance {
     }
 }
 
-unsafe extern "system" fn scale_input(h:Handle,msg:u32,wp:usize,lp:isize,sub:usize,_:usize)->isize{
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc,RemoveWindowSubclass};
-    if msg==WM_NCDESTROY{RemoveWindowSubclass(h,Some(scale_input),sub);}
-    let result=DefSubclassProc(h,msg,wp,lp);
-    if msg==WM_LBUTTONUP||msg==WM_KEYUP{
-        PostMessageW(GetParent(GetParent(h)),WM_COMMAND,SCALE as _,h as _);
-    }
-    result
-}
-
-
 impl Ui{
+    pub(crate) fn scale_scroll(&mut self,sender:Handle,event:u16)->bool {
+        let Some(a)=self.preferences.get().and_then(|p|p.appearance.get()).filter(|a|a.scale==sender)else{return false};
+        let value=ISLAND_SCALE.read(sender);
+        let done=u32::from(event)==windows_sys::Win32::UI::Controls::TB_ENDTRACK;
+        a.adjusting_scale.set(!done);
+        caption(sender,&format!("Island scale, {value}%"));
+        let mut frame=RECT::default();
+        unsafe{
+            GetClientRect(a.frame,&mut frame);
+            let label=chrome::rect(frame.right-self.px(54),self.px(646),self.px(50),self.px(27));
+            InvalidateRect(a.frame,&label,0);
+        }
+        if done && value!=self.zoom{self.command(SCALE,BN_CLICKED as u16);}
+        true
+    }
     fn apply_appearance_control(&mut self,id:u16)->Result<(),String>{
         let mut changes=Vec::new();
         if (CUSTOM_START..THEME_COLORS).contains(&id){
@@ -370,7 +378,7 @@ impl Ui{
             changes.push(("motion",if core::setting(self,"motion","off")=="on"{"off"}else{"on"}.to_owned()));
         }else if id==SCALE{
             let Some(slider)=self.preferences.get().and_then(|v|v.appearance.get()).map(|a|a.scale)else{return Ok(());};
-            let pct=unsafe{SendMessageW(slider,0x400,0,0)}.clamp(75,175);
+            let pct=ISLAND_SCALE.read(slider);
             changes.push(("scale",pct.to_string()));
         }
         let previous=self.records.get("settings").cloned();

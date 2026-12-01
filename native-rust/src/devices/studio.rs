@@ -14,8 +14,19 @@ pub fn actions()->Vec<Action>{vec![
     ("available","Keep available for calls"),("unavailable","Remove call availability"),("on","Enable camera for calls"),("off","Disable camera for calls"),
     ("output","Set output format"),("retry","Retry camera"),("install","Install camera component")
 ]}
-#[derive(PartialEq)]enum View{Effects,Devices,Modes,Sources,Screens,Scenes}
-struct Studio{dir:PathBuf,state:Value,draft:Value,assets:Value,view:View,rows:Vec<(String,String)>,child:Option<helper::Producer>,snapshot:Value,selected_device:String,selected_mode:i32, retries:u8, retry_at:Option<Instant>}
+#[derive(PartialEq)]enum View{Effects,Sources,Screens,Scenes}
+struct InputSelection{device:String,name:String,mode:i32,format:String}
+impl InputSelection{
+    fn load(state:&Value)->Self{
+        Self{device:state["device"].as_str().unwrap_or("").into(),name:state["deviceName"].as_str().unwrap_or("").into(),
+            mode:state["mode"].as_i64().and_then(|n|i32::try_from(n).ok()).unwrap_or(-1),format:state["modeName"].as_str().unwrap_or("").into()}
+    }
+    fn write(&self,state:&mut Value){
+        state["device"]=self.device.clone().into();state["deviceName"]=self.name.clone().into();
+        state["mode"]=self.mode.into();state["modeName"]=self.format.clone().into();
+    }
+}
+struct Studio{input:InputSelection,dir:PathBuf,state:Value,draft:Value,assets:Value,view:View,rows:Vec<(String,String)>,child:Option<helper::CameraSession>,status_reply:Option<std::sync::mpsc::Receiver<Result<Value,String>>>,snapshot:Value,retries:u8, retry_at:Option<Instant>}
 thread_local!{static STUDIO:RefCell<Option<Studio>>=const{RefCell::new(None)};}
 impl Studio {
     fn load(profile:&Path)->Result<Self,String>{
@@ -23,7 +34,7 @@ impl Studio {
         let state:Value=if store.try_exists().map_err(|e|e.to_string())?{serde_json::from_slice(&storage::read_protected(&store,8*1024*1024)?).map_err(|_|"Saved camera preferences are unreadable.")?}else{effects::blank()};
         if !state["scenes"].is_array()||!state["assets"].is_object(){return Err("Saved camera preferences are invalid.".into());}
         effects::config(&state["effects"],&state["assets"],&dir)?;
-        Ok(Self{dir,draft:state["effects"].clone(),assets:state["assets"].clone(),selected_device:state["device"].as_str().unwrap_or("").into(),selected_mode:state["mode"].as_i64().unwrap_or(-1) as i32,state,view:View::Effects,rows:vec![],child:None,retries:0,retry_at:None,snapshot:json!({"ok":true,"state":"stopped","consumers":0})})
+        Ok(Self{input:InputSelection::load(&state),dir,draft:state["effects"].clone(),assets:state["assets"].clone(),state,view:View::Effects,rows:vec![],child:None,status_reply:None,retries:0,retry_at:None,snapshot:json!({"ok":true,"state":"stopped","consumers":0})})
     }
     fn persist(&mut self,state:Value)->Result<(),String>{
         storage::write_protected(&self.dir.join("studio.dpapi"),&serde_json::to_vec(&state).map_err(|e|e.to_string())?)?;
@@ -37,12 +48,27 @@ impl Studio {
         if let Ok(iter)=std::fs::read_dir(&self.dir){for entry in iter.flatten(){if let Some(name)=entry.file_name().to_str(){if name.len()==68&&name.ends_with(".png")&&name.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit)&&!refs.contains(name){let _=std::fs::remove_file(entry.path());}}}}
     }
     fn alive(&mut self)->bool{let yes=self.child.as_mut().is_some_and(|c|c.alive());if !yes{self.child.take();}yes}
-    fn close(&mut self,detach:bool){if let Some(mut h)=self.child.take(){h.close(detach);}self.snapshot=json!({"ok":true,"state":"stopped","consumers":0});}
+    fn close(&mut self,detach:bool){self.status_reply=None;if let Some(h)=self.child.take(){h.close(detach);}self.snapshot=json!({"ok":true,"state":"stopped","consumers":0});}
     fn send(&mut self,line:&str)->Result<Value,String>{
         if !self.alive(){return Err("Start the camera first.".into());}
-        let result=self.child.as_mut().unwrap().send(line);
+        self.status_reply=None;
+        let result=self.child.as_ref().unwrap().send(line);
         let v=match result{Ok(r)=>r,Err(e)=>{self.close(self.state["available"]==true);return Err(e)}};
         let v=helper::accepted(v)?;if v["state"].is_string(){self.snapshot=v.clone();}Ok(v)
+    }
+    fn poll_activity(&mut self, request: bool) -> Option<&Value> {
+        use std::sync::mpsc::TryRecvError;
+        if !self.alive() { self.status_reply=None; return None; }
+        if let Some(reply)=&self.status_reply {
+            match reply.try_recv() {
+                Ok(Ok(status)) if status["ok"]==true => self.snapshot=status,
+                Err(TryRecvError::Empty) => return Some(&self.snapshot),
+                _ => { self.status_reply=None; return None; }
+            }
+            self.status_reply=None;
+        }
+        if request { self.status_reply=self.child.as_ref()?.request("status").ok(); }
+        Some(&self.snapshot)
     }
     fn launch(&mut self,s:&Value)->Result<(),String>{
         if self.alive(){return Err("Stop the active output before starting another.".into());}
@@ -52,7 +78,7 @@ impl Studio {
         let mut args=vec![if available{"--run-available"}else{"--run"}.to_owned(),device,mode.to_string()];
         if available{let values=output(&s["output"])?;for n in values{args.push(n.to_string())}}
         args.push(file.0.to_string_lossy().into());if available{args.push(if s["cameraEnabled"]==true{"1"}else{"0"}.into());}
-        let mut c=helper::Producer::start(&helper::installed()?,&args)?;self.snapshot=helper::accepted(c.read(15)?)?;self.child=Some(c);self.retries=0;self.retry_at=None;Ok(())
+        let mut c=helper::Producer::start(&helper::installed()?,&args)?;self.snapshot=helper::accepted(c.read(15)?)?;self.status_reply=None;self.child=Some(helper::CameraSession::new(c));self.retries=0;self.retry_at=None;Ok(())
     }
     fn recover_available(&mut self,force:bool)->Result<(),String>{
         if self.state["available"]!=true||self.alive(){return Ok(());}
@@ -69,16 +95,22 @@ impl Studio {
             }
         }
     }
-    fn commit_effects(&mut self,next:Value,switch:bool)->Result<(),String>{
+    fn commit_output(&mut self,next:Value,switch:bool)->Result<(),String>{
+        let live=self.alive();
         let command=|s:&Value|->Result<(effects::Temp,String),String>{let cfg=effects::config(&s["effects"],&s["assets"],&self.dir)?;
             let f=effects::temporary(&self.dir,&cfg)?;let target=helper::quote(&f.0.to_string_lossy())?;
             let cmd=if switch{format!("switch {} {} {target}",helper::quote(&valid_id(&s["device"])?)?,s["mode"].as_i64().unwrap_or(-1))}else{format!("effects {target}")};Ok((f,cmd))};
         let (_next,cmd)=command(&next)?;
-        let old=self.state.clone();let rollback=if self.child.is_some(){Some(command(&old)?)}else{None};
-        if self.alive(){self.send(&cmd)?;}
+        if !live{return self.persist(next)}
+        let old=self.state.clone();let (_previous,rollback)=command(&old)?;
+        self.send(&cmd)?;
         if let Err(e)=self.persist(next){
-            if let Some((_f,line))=rollback{if self.send(&line).is_err(){self.close(false);}} return Err(e);
+            if self.send(&rollback).is_err(){self.close(false);}return Err(e);
         }
+        Ok(())
+    }
+    fn commit_effects(&mut self,next:Value,switch:bool)->Result<(),String>{
+        self.commit_output(next,switch)?;
         self.draft=self.state["effects"].clone();self.assets=self.state["assets"].clone();self.cleanup_images();Ok(())
     }
     fn fields(&mut self,ui:&Ui){self.view=View::Effects;
@@ -88,24 +120,40 @@ impl Studio {
     }
     fn show(&self,ui:&Ui){ui.set_rows(&self.rows.iter().map(|x|x.1.clone()).collect::<Vec<_>>());}
     fn selected(&self,ui:&Ui)->Result<String,String>{ui.selected().and_then(|i|self.rows.get(i)).map(|r|r.0.clone()).ok_or("Select an item first.".into())}
-    fn current(&self)->Value{let mut next=self.state.clone();next["device"]=self.selected_device.clone().into();next["mode"]=self.selected_mode.into();next}
+    fn current(&self)->Value{
+        let mut state=self.state.clone();self.input.write(&mut state);state
+    }
+    fn choose_input(&mut self,list:&super::InputList,id:&str,name:&str)->Result<(),String>{
+        match list{
+            super::InputList::Cameras=>{
+                let device=valid_id(&Value::String(id.to_owned()))?;
+                if device!=self.input.device{self.input.mode=-1;self.input.format.clear();}
+                self.input.device=device;self.input.name=name.into();
+            }
+            super::InputList::Formats(device)=>{
+                if device!=&self.input.device{return Err("Camera input changed. Choose its format again.".into());}
+                self.input.mode=id.parse::<i32>().ok().filter(|i|*i>=-1).ok_or("Invalid camera format.")?;
+                self.input.format=name.into();
+            }
+        }
+        Ok(())
+    }
     fn ensure_consent(&self,ui:&Ui,e:&Value,action:&str)->Result<(),String>{
         if effects::shared(e)&&!confirm(ui,&format!("{action} and share display {} with Buddy Camera?",e["pipSource"].as_str().unwrap_or(""))){return Err("Display sharing canceled.".into());} Ok(())
     }
     fn act(&mut self,ui:&mut Ui,key:&str)->Result<String,String>{
         match key{
         "effects"=>{self.fields(ui);return Ok("Select a setting, enter its value, then use Set selected option.".into())}
-        "inventory"|"sources"|"screens"|"modes"=>{
+        "sources"|"screens"=>{
             let exe=helper::installed()?;
-            let (v,field,view)=match key{"screens"=>(helper::query(&exe,&["--screens"],15)?,"screens",View::Screens),"modes"=>(helper::query(&exe,&["--modes",&valid_id(&self.current()["device"])?],15)?,"modes",View::Modes),_=>(helper::query(&exe,&["--list"],15)?,"devices",if key=="inventory"{View::Devices}else{View::Sources})};
-            self.rows=v[field].as_array().into_iter().flatten().filter_map(|v|if view==View::Modes{Some((v["index"].as_i64()?.to_string(),format!("{} × {} · {:.1} fps · {}",v["width"],v["height"],v["numerator"].as_f64()?/v["denominator"].as_f64()?.max(1.),v["format"].as_str().unwrap_or(""))))}else{Some((valid_id(&v["id"]).ok()?,v["name"].as_str()?.into()))}).collect();
-            if view==View::Modes{self.rows.insert(0,("-1".into(),"Automatic".into()));}self.view=view;self.show(ui);return Ok(format!("{} options. Select a row to choose it.",self.rows.len()));
+            let (command,field,view)=if key=="screens"{("--screens","screens",View::Screens)}else{("--list","devices",View::Sources)};
+            let response=helper::query(&exe,&[command],15)?;
+            self.rows=response[field].as_array().into_iter().flatten().filter_map(|v|Some((valid_id(&v["id"]).ok()?,v["name"].as_str()?.into()))).collect();
+            self.view=view;self.show(ui);return Ok(format!("{} options. Select a row to choose it.",self.rows.len()));
         }
         "scenes"=>{self.view=View::Scenes;self.rows=self.state["scenes"].as_array().unwrap().iter().enumerate().map(|(i,s)|(i.to_string(),format!("{}{}",s["name"].as_str().unwrap_or("Scene"),if effects::shared(&s["effects"]){" · shares display"}else{""}))).collect();self.show(ui);return Ok(format!("{} saved scenes.",self.rows.len()));}
         "select"=>{let row=self.selected(ui)?;match self.view{
             View::Effects=>{ui.set_input(&display(&self.draft[&row]));ui.set_detail(&if row.starts_with("asset:"){"Use Add selected image or Remove selected image.".into()}else{format!("{}\r\n{}",label(&row),hint(&row))});}
-            View::Devices=>{self.selected_device=row;self.selected_mode=-1;ui.set_detail("Input selected. Use Choose input format, then Start output or Switch live input.");}
-            View::Modes=>{self.selected_mode=row.parse().map_err(|_|"Invalid mode.")?;}
             View::Sources|View::Screens=>{self.draft["pipKind"]=if self.view==View::Sources{"camera"}else{"screen"}.into();self.draft["pipSource"]=row.into();self.draft["pipEnabled"]=true.into();ui.set_detail("Picture-in-picture source staged. Apply effects to activate it.");}
             View::Scenes=>{let scene=&self.state["scenes"][row.parse::<usize>().map_err(|_|"Invalid scene.")?];ui.set_input(scene["name"].as_str().unwrap_or(""));ui.set_detail(&format!("Input {} · mode {}",scene["device"].as_str().unwrap_or(""),scene["mode"]));}
         }return Ok(String::new());}
@@ -116,9 +164,9 @@ impl Studio {
         "save-scene"|"update-scene"|"delete-scene"|"load-scene"=>{
             let mut s=self.state.clone();let scenes=s["scenes"].as_array_mut().unwrap();
             let index=if key!="save-scene"{if self.view!=View::Scenes{return Err("Select a saved scene.".into());}let i=self.selected(ui)?.parse::<usize>().map_err(|_|"Invalid scene.")?;if i>=scenes.len(){return Err("Scene no longer exists.".into());}Some(i)}else{None};
-            if key=="load-scene"{let scene=scenes[index.unwrap()].clone();self.ensure_consent(ui,&scene["effects"],"Load scene")?;for k in ["effects","assets","device","mode"]{s[k]=scene[k].clone();}self.commit_effects(s,true)?;self.selected_device=self.state["device"].as_str().unwrap_or("").into();self.selected_mode=self.state["mode"].as_i64().unwrap_or(-1) as i32;self.fields(ui);return Ok("Scene loaded.".into());}
+            if key=="load-scene"{let scene=scenes[index.unwrap()].clone();self.ensure_consent(ui,&scene["effects"],"Load scene")?;for k in ["effects","assets","device","mode","deviceName","modeName"]{s[k]=scene[k].clone();}self.commit_effects(s,true)?;self.input=InputSelection::load(&self.state);self.fields(ui);return Ok("Scene loaded.".into());}
             if key=="delete-scene"{scenes.remove(index.unwrap());}else{let name=ui.input().trim().to_owned();if name.is_empty()||name.chars().count()>80||name.chars().any(char::is_control){return Err("Enter a scene name (1–80 characters).".into());}
-                let dev=valid_id(&self.current()["device"])?;let scene=json!({"name":name,"effects":self.state["effects"],"assets":self.state["assets"],"device":dev,"mode":self.selected_mode});if let Some(i)=index{scenes[i]=scene}else{if scenes.len()>=256{return Err("Remove a scene before saving another.".into());}scenes.push(scene);}}
+                let dev=valid_id(&self.current()["device"])?;let scene=json!({"name":name,"effects":self.state["effects"],"assets":self.state["assets"],"device":dev,"mode":self.input.mode,"deviceName":self.input.name,"modeName":self.input.format});if let Some(i)=index{scenes[i]=scene}else{if scenes.len()>=256{return Err("Remove a scene before saving another.".into());}scenes.push(scene);}}
             self.persist(s)?;return self.act(ui,"scenes");
         }
         "status"=>{self.recover_available(false)?;let v=if self.alive(){self.send("status")?}else{helper::query(&helper::installed()?,&["--status"],15)?};return Ok(status(&v));}
@@ -147,7 +195,7 @@ impl Studio {
             let res=if self.alive(){self.send(if on{"camera-on"}else{"camera-off"}).map(|_|())}else if on{self.ensure_consent(ui,&s["effects"],"Enable camera").and_then(|_|self.launch(&s))}else{Ok(())};
             if let Err(e)=res{if on{self.persist(old)?;}else{self.close(false);}return Err(e);}}
         "retry"=>{if self.state["available"]!=true{return Err("Enable call availability first.".into());}if self.alive(){self.send("resume")?;}else{self.recover_available(true)?;}}
-        "switch"=>{if !self.alive(){return Err("Start the virtual camera first.".into());}let s=self.current();self.commit_effects(s,true)?;}
+        "switch"=>{if !self.alive(){return Err("Start the virtual camera first.".into());}let s=self.current();self.commit_output(s,true)?;}
         "output"=>{let parts:Vec<_>=ui.input().split(['x','×','@','/',' ']).filter(|x|!x.is_empty()).map(|n|n.parse::<u32>()).collect::<Result<_,_>>().map_err(|_|"Enter width x height @ fps, e.g. 1280x720@30.")?;let mut p=parts;if p.len()==3{p.push(1);}let v=json!(p);output(&v)?;if self.state["available"]==true{return Err("Remove call availability before choosing the output format.".into());}let mut s=self.state.clone();s["output"]=v;self.persist(s)?;return Ok("Output format saved.".into());}
         "install"=>{if self.alive(){return Err("Stop camera output before installing.".into());}if !confirm(ui,"Install or upgrade Buddy Camera for this computer? Windows will request administrator permission."){return Ok("Installation canceled.".into());}
             helper::query(&helper::installer()?,&["--install"],120)?;return Ok("Camera component installed.".into());}
@@ -192,6 +240,14 @@ fn with<T>(p:&Path,f:impl FnOnce(&mut Studio)->Result<T,String>)->Result<T,Strin
 })}
 pub fn render(ui:&Ui)->String{with(&ui.profile,|s|{s.fields(ui);Ok(status(&s.snapshot))}).unwrap_or_else(|e|e)}
 pub fn action(ui:&mut Ui,key:&str)->Result<String,String>{super::key_picker::cancel();let p=ui.profile.clone();with(&p,|s|s.act(ui,key))}
+pub(crate) fn poll_activity(request:bool)->Option<String>{
+    STUDIO.with(|slot|{
+        let mut slot=slot.try_borrow_mut().ok()?;
+        let status=slot.as_mut()?.poll_activity(request)?;
+        let count=status["consumers"].as_u64()?;
+        (count>0).then(||format!("Camera {} · {count}",status["state"].as_str().unwrap_or("active")))
+    })
+}
 pub fn activity()->Result<Value,String>{STUDIO.with(|cell|{let mut b=cell.try_borrow_mut().map_err(|_|"Camera studio is busy.")?;match b.as_mut(){Some(s) if s.child.is_some()=>if s.alive(){s.send("status")}else{Ok(json!({"ok":true,"state":"stopped","consumers":0}))},_=>Ok(json!({"ok":true,"state":"stopped","consumers":0}))}})}
 pub fn leave(){super::key_picker::cancel();STUDIO.with(|cell|{if let Ok(mut b)=cell.try_borrow_mut(){if let Some(s)=b.as_mut(){if s.alive(){let _=s.send("preview-clear");}}}});}
 pub fn stop(){super::key_picker::cancel();STUDIO.with(|cell|{if let Ok(mut b)=cell.try_borrow_mut(){if let Some(s)=b.as_mut(){s.close(s.state["available"]==true);}}});}
@@ -209,13 +265,67 @@ pub(super) fn editor_fields()->Vec<(usize,String,String,String)>{
         studio.rows.iter().enumerate().map(|(i,(key,_))|(i,key.clone(),label(key),display(&studio.draft[key]))).collect()
     })).unwrap_or_default())
 }
+pub(crate) fn choose_input(profile:&Path,list:&super::InputList,id:&str,name:&str)->Result<(),String>{
+    with(profile,|s|s.choose_input(list,id,name))
+}
+pub(crate) fn input_labels()->(String,String){
+    STUDIO.with(|cell|cell.try_borrow().ok().and_then(|slot|slot.as_ref().map(|s|{
+        let camera=if !s.input.name.is_empty(){s.input.name.as_str()}else if s.input.device.is_empty(){"Choose camera…"}else{"Change camera…"};
+        let format=if !s.input.format.is_empty(){s.input.format.clone()}else if s.input.mode<0{"Automatic".into()}else{format!("Format {}",s.input.mode)};
+        (camera.into(),format)
+    }))).unwrap_or_else(||("Choose camera…".into(),"Automatic".into()))
+}
 pub(super) fn draft_state()->(bool,bool,String){
-    STUDIO.with(|s|s.try_borrow().ok().and_then(|s|s.as_ref().map(|st|(st.child.is_some(),st.draft!=st.state["effects"]||st.assets!=st.state["assets"],st.selected_device.clone()))).unwrap_or_default())
+    STUDIO.with(|s|s.try_borrow().ok().and_then(|s|s.as_ref().map(|st|(st.child.is_some(),st.draft!=st.state["effects"]||st.assets!=st.state["assets"],st.input.device.clone()))).unwrap_or_default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selecting_a_camera_stages_the_change_until_a_live_switch_succeeds(){
+        use super::super::InputList;
+        let folder=std::env::temp_dir().join(format!("buddy-input-choice-{}-{}",std::process::id(),crate::core::now()));
+        let mut st=Studio::load(&folder).unwrap();
+        st.choose_input(&InputList::Cameras,"first","Desk camera").unwrap();
+        st.choose_input(&InputList::Formats("first".into()),"4","720p").unwrap();
+        st.choose_input(&InputList::Cameras,"first","Desk camera").unwrap();
+        st.persist(st.current()).unwrap();assert_eq!(st.state["mode"],4);
+        st.draft["mirrorOutput"]=true.into();
+        let helper=r#"while ($line=[Console]::ReadLine()) { if ($line -eq 'stop'){break}; if($line.StartsWith('switch "next input" -1 ')){[Console]::WriteLine('{"ok":true,"state":"live"}')}else{[Console]::WriteLine('{"ok":false,"message":"Camera is busy."}')} }"#;
+        let child=helper::Producer::start(Path::new("powershell.exe"),&["-NoProfile","-NonInteractive","-Command",helper]).unwrap();
+        st.child=Some(helper::CameraSession::new(child));
+        st.choose_input(&InputList::Cameras,"busy","Unavailable").unwrap();
+        assert_eq!(st.commit_output(st.current(),true).unwrap_err(),"Camera is busy.");
+        assert_eq!(st.state["device"],"first");assert_eq!(st.state["mode"],4);
+        st.choose_input(&InputList::Cameras,"next input","Second camera").unwrap();
+        assert_eq!(st.state["device"],"first");
+        assert!(st.choose_input(&InputList::Formats("first".into()),"2","Old format").is_err());
+        st.commit_output(st.current(),true).unwrap();
+        assert_eq!(st.draft["mirrorOutput"],true);assert_ne!(st.state["effects"]["mirrorOutput"],true);
+        st.close(false);
+        let reopened=Studio::load(&folder).unwrap();
+        assert_eq!(reopened.input.device,"next input");assert_eq!(reopened.input.name,"Second camera");assert_eq!(reopened.input.mode,-1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn slow_camera_status_leaves_the_ui_thread_available(){
+        let root=std::env::temp_dir().join(format!("buddy-slow-camera-{}",std::process::id()));
+        let mut studio=Studio::load(&root).unwrap();
+        let script=r#"[void][Console]::ReadLine(); Start-Sleep -Milliseconds 1500; [Console]::WriteLine('{"ok":true,"state":"active","consumers":2}'); if ([Console]::ReadLine() -eq 'freeze') { [Console]::WriteLine('{"ok":true,"state":"frozen","consumers":2}') }; [void][Console]::ReadLine()"#;
+        let producer=helper::Producer::start(Path::new("powershell.exe"),&["-NoProfile","-NonInteractive","-Command",script]).unwrap();
+        studio.child=Some(helper::CameraSession::new(producer));
+        let start=Instant::now();
+        for _ in 0..10{assert_eq!(studio.poll_activity(true).unwrap()["state"],"stopped");}
+        assert!(start.elapsed()<Duration::from_millis(750),"poll blocked the UI: {:?}",start.elapsed());
+        while studio.poll_activity(false).unwrap()["consumers"]!=2{
+            assert!(start.elapsed()<Duration::from_secs(12));
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(studio.send("freeze").unwrap()["state"],"frozen");
+        studio.close(false);
+    }
     #[test]
     fn asset_only_edits_can_be_applied_or_discarded(){
         let folder=std::env::temp_dir().join(format!("Buddy-camera-asset-test-{}",std::process::id()));

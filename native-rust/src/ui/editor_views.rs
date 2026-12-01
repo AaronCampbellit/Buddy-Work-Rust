@@ -41,7 +41,8 @@ impl EditorViews{
             if matches!(id,SOURCE|RESULT){editor_navigation::attach(h);}
             controls.push(h);show(h,false);
         }
-        let pane=Self{controls,page:Cell::new(""),preset:Cell::new(0),fixed:Cell::new(false),syncing:Cell::new(false)};
+        let pane=Self{controls,page:Cell::new(""),preset:Cell::new(PRESETS.iter().position(|s|*s==core::setting(ui,"rewrite-preset","clearer")).unwrap_or(0)),fixed:Cell::new(false),syncing:Cell::new(false)};
+        label(pane.h(PRESET),core::setting(ui,"rewrite-instruction",""));
         unsafe{
             SendMessageW(pane.h(RESULT),0x00cf,1,0);
             SetWindowSubclass(pane.h(RESULT),Some(empty_result_proc),1,0);
@@ -75,6 +76,29 @@ impl Ui{
         if activity::rewrite_busy(){self.run_action("cancel")}else{self.switch_page("clipboard")}
         true
     }
+    fn update_rewrite_inputs(&self,pane:&EditorViews){
+        let original=window_text(pane.h(SOURCE),20001);
+        let valid=!original.trim().is_empty() && original.encode_utf16().count()<=20000
+            && (pane.preset.get()!=3 || !window_text(pane.h(PRESET),1000).trim().is_empty());
+        unsafe{EnableWindow(pane.h(SUBMIT),i32::from(valid && !activity::rewrite_busy()));}
+    }
+    fn update_editor_scrollbar(&self,edit:Handle){unsafe{
+        let lines=SendMessageW(edit,windows_sys::Win32::UI::Controls::EM_GETLINECOUNT,0,0)as i32;
+        let mut client=RECT::default();GetClientRect(edit,&mut client);
+        let dc=GetDC(edit);let previous=SelectObject(dc,self.fonts[0]);let mut metrics=TEXTMETRICW::default();
+        GetTextMetricsW(dc,&mut metrics);SelectObject(dc,previous);ReleaseDC(edit,dc);
+        let overflowing=lines*metrics.tmHeight>client.bottom;
+        let visible=GetWindowLongW(edit,GWL_STYLE)as u32&WS_VSCROLL!=0;
+        if visible!=overflowing{windows_sys::Win32::UI::Controls::ShowScrollBar(edit,SB_VERT,overflowing as _);}
+    }}
+    fn update_image_actions(&self,pane:&EditorViews){
+        let ocr=self.page=="ocr";
+        let ready=if ocr{!self.input().trim().is_empty()}else{workspace::selected_image_id(self).is_some()};
+        let has_text=ocr && unsafe{GetWindowTextLengthW(self.detail_box)}>0;
+        for (id,allowed) in [(SUBMIT,ready),(COPY,has_text),(RESET,ready||has_text),(OPEN,ready),(SAVE,ready)]{
+            unsafe{EnableWindow(pane.h(id),i32::from(allowed));}
+        }
+    }
     pub(super) fn layout_editors(&self,visible:bool,r:RECT){
         if !visible{
             if let Some(pane)=self.editor_views.get(){for &h in &pane.controls{show(h,false)}if !handles(self.page){pane.page.set("")}}
@@ -82,11 +106,9 @@ impl Ui{
         }
         let pane=self.editor_views.get_or_init(||EditorViews::new(self));let page=self.page;
         if pane.page.replace(page)!=page&&page=="rewrite"{
-            pane.syncing.set(true);pane.fixed.set(false);
-            pane.preset.set(PRESETS.iter().position(|s|*s==core::setting(self,"rewrite-preset","clearer")).unwrap_or(0));
-            unsafe{SendMessageW(pane.h(SOURCE),0x00cf,0,0);}
-            label(pane.h(SOURCE),"");label(pane.h(RESULT),"");label(pane.h(PRESET),&core::setting(self,"rewrite-instruction",""));
-            pane.syncing.set(false);
+            pane.fixed.set(false);unsafe{SendMessageW(pane.h(SOURCE),0x00cf,0,0);}
+            self.set_detail(&window_text(pane.h(SOURCE),256*1024));
+            self.set_input(&window_text(pane.h(PRESET),1000));
         }
         let w=((r.right-r.left)as f32/self.scale()).round()as i32;
         let h=((r.bottom-r.top)as f32/self.scale()).round()as i32;
@@ -112,27 +134,14 @@ impl Ui{
             unsafe{SetPropW(pane.h(RESULT),wide("BuddyRewriteHintColor").as_ptr(),(mix(self.appearance.0,self.appearance.2,158)as usize+1)as _);}
             let two=if row2{86}else{52};let half=(w-38)/2;let (_,footer)=self.rewrite_footer(self.px(w-28));let height=(h-two-38-footer).max(24);
             put(SOURCE,22,two+18,half-16,height);put(RESULT,32+half,two+18,half-16,height);
-            for id in [SOURCE,RESULT]{
-                let edit=pane.h(id);
-                unsafe{
-                    let lines=SendMessageW(edit,windows_sys::Win32::UI::Controls::EM_GETLINECOUNT,0,0)as i32;
-                    let dc=GetDC(edit);let previous=SelectObject(dc,self.fonts[0]);let mut metrics=TEXTMETRICW::default();GetTextMetricsW(dc,&mut metrics);SelectObject(dc,previous);ReleaseDC(edit,dc);
-                    let overflowing=lines*metrics.tmHeight>self.px(height);
-                    let visible=GetWindowLongW(edit,GWL_STYLE)as u32&WS_VSCROLL!=0;
-                    if visible!=overflowing{windows_sys::Win32::UI::Controls::ShowScrollBar(edit,SB_VERT,overflowing as _);}
-                }
-            }
-            let original=window_text(pane.h(SOURCE),20001);let result=window_text(pane.h(RESULT),256*1024);
-            let can_send=!busy&&!original.trim().is_empty()&&original.encode_utf16().count()<=20000&&(!custom||!window_text(pane.h(PRESET),1000).trim().is_empty());
-            for(id,enabled)in[(TONE,!busy),(SUBMIT,can_send),(COPY,!busy&&!result.is_empty()),(PRESET,!busy)]{unsafe{EnableWindow(pane.h(id),i32::from(enabled));}}
+            for id in [SOURCE,RESULT]{self.update_editor_scrollbar(pane.h(id));}
+            self.update_rewrite_inputs(pane);
+            let has_result=unsafe{GetWindowTextLengthW(pane.h(RESULT))}>0;
+            for(id,enabled)in[(TONE,!busy),(COPY,!busy&&has_result),(PRESET,!busy)]{unsafe{EnableWindow(pane.h(id),i32::from(enabled));}}
         }else{
             let ocr=page=="ocr";
             caption(SUBMIT,if ocr{"Rescan"}else{"Read text"});caption(COPY,"Copy text");
-            let ready=if ocr{!self.input().trim().is_empty()}else{workspace::selected_image_id(self).is_some()};
-            let has_text=ocr&&!self.detail().is_empty();
-            for (id,allowed) in [(SUBMIT,ready),(COPY,has_text),(RESET,ready||has_text),(OPEN,ready),(SAVE,ready)]{
-                unsafe{EnableWindow(pane.h(id),i32::from(allowed));}
-            }
+            self.update_image_actions(pane);
             put(BACK,0,2,101,28);put(FILE,107,2,90,28);put(PASTE,203,2,116,28);
             let actions_y=if w<615{36}else{2};let mut x=if w<615{0}else{325};
             for (id,ww) in if ocr{[(SUBMIT,66),(COPY,72),(RESET,49)]}else{[(OPEN,83),(SAVE,73),(SUBMIT,79)]}{
@@ -189,12 +198,18 @@ impl Ui{
         true
     }
     pub(super) fn editor_command(&mut self,id:u16,code:u16)->bool{
-        if matches!(id,INPUT|DETAIL) && self.page=="ocr" && code==EN_CHANGE as u16{self.layout();return true}
+        if matches!(id,INPUT|DETAIL) && self.page=="ocr" && code==EN_CHANGE as u16{
+            if let Some(pane)=self.editor_views.get(){self.update_image_actions(pane);}
+            return true
+        }
         if !(BACK..=LAST).contains(&id){return false}
         let Some(s)=self.editor_views.get()else{return true};if !handles(self.page)||s.syncing.get(){return true}
         if code==EN_CHANGE as u16&&matches!(id,SOURCE|PRESET){
-            if id==SOURCE{self.set_detail(&window_text(s.h(SOURCE),256*1024));}else{self.set_input(&window_text(s.h(PRESET),1000));}
-            self.layout();return true
+            if id==SOURCE{
+                self.set_detail(&window_text(s.h(SOURCE),256*1024));
+                self.update_editor_scrollbar(s.h(SOURCE));
+            }else{self.set_input(&window_text(s.h(PRESET),1000));}
+            self.update_rewrite_inputs(s);return true
         }
         if code!=BN_CLICKED as u16{return true}
         let page=self.page;

@@ -12,6 +12,12 @@ pub(super) const HEADER:[(&str,&str,Icon);4]=[("notifications","Recent notificat
 const CENTER:u32=DT_CENTER|DT_VCENTER|DT_SINGLELINE;
 const LEFT:u32=DT_LEFT|DT_VCENTER|DT_SINGLELINE;
 
+#[derive(PartialEq)]
+pub(super) struct HeaderText {
+    center:String,
+    status:Option<(Icon,String)>,
+}
+
 pub(super) fn fonts(scale:f32)->Vec<HFONT>{
     [(11,400),(11,650),(18,650),(10,400),(14,650),(15,650),(16,650),(17,650),(9,400),(22,660),(9,650),(11,580)].into_iter().map(|(size,weight)|unsafe{
         let mut lf=LOGFONTW::default();lf.lfHeight=-(size as f32*scale).round() as i32;
@@ -70,7 +76,46 @@ impl Ui {
     fn home_record(&self)->Option<&Vec<String>>{
         let id=self.home_note.as_ref()?;self.records.get("notes")?.iter().find(|r|r.len()>=7&&r.first()==Some(id))
     }
-    fn media_visible(&self)->bool {self.page=="home" && activity::home_media().is_some()}
+    pub(crate) fn home_note_view(&self)->Option<&inline_images::Controls>{
+        self.home_images.get()?.as_ref().ok()
+    }
+    fn layout_home_note(&self,note:Option<&Vec<String>>,bounds:RECT)->bool{
+        let Some(row)=note.filter(|r|r.len()>7)else{
+            if let Some(view)=self.home_note_view(){show(view.editor,false);}
+            return false
+        };
+        let view=self.home_images.get_or_init(||{
+            let view=inline_images::Controls::create(self.hwnd.0,inline_images::HOME_BODY)?;
+            editor_navigation::attach(view.editor);
+            Ok(view)
+        });
+        let Ok(view)=view else{return false};
+        view.note_layout(true,bounds,self.zoom,self.appearance,10);
+        if let Err(error)=view.load_home(self,row){
+            show(view.editor,false);
+            self.status(&error);
+            return false
+        }
+        true
+    }
+    pub(crate) fn resize_home_image(&mut self)->Result<(),String>{
+        let row=self.home_record().ok_or("Select a Home note first.")?;
+        let view=self.home_note_view().ok_or("The Home note is no longer open.")?;
+        let Some((index,_,id,size))=view.requested_size()? else{return Ok(())};
+        let mut scroll=windows_sys::Win32::Foundation::POINT::default();
+        unsafe{SendMessageW(view.editor,windows::Win32::UI::Controls::RichEdit::EM_GETSCROLLPOS,0,&mut scroll as *mut _ as _);}
+        let mut images=inline_images::placements(row,self.records.get(&inline_images::offset_key(&row[0])));
+        let image=images.get_mut(index).filter(|p|p.id==id).ok_or("The note image has changed.")?;
+        image.size=size;
+        let position=image.offset+index;
+        let note_index=self.records["notes"].iter().position(|r|r.first()==row.first()).unwrap();
+        let format=inline_images::saved_format(&self.records,&row[0]);
+        core::write_note(self,note_index,row[1].clone(),row[2].clone(),&images,format)?;
+        self.layout();
+        if let Some(view)=self.home_note_view(){view.finish_resize(position,size,scroll);}
+        Ok(())
+    }
+    fn media_visible(&self)->bool {self.page=="home" && activity::has_media_session()}
     pub(super) fn panel_width(&self,w:i32)->i32 {if self.media_visible(){(w-self.px(10))*57/100}else{w}}
 
     // Use the actual button as the menu anchor for keyboard and pointer activation alike.
@@ -110,9 +155,6 @@ impl Ui {
         }else{self.switch_page(page);}
     }
     pub(super) fn island_command(&mut self,id:u16,code:u16)->bool{
-        if id==SEARCH && code==EN_CHANGE as u16 && self.page=="notes"{
-            self.search=window_text(self.search_box,32768);core::note_rows(self);self.redraw();return true
-        }
         if code!=BN_CLICKED as u16{return false}
         if let Some(tab)=id.checked_sub(TAB).and_then(|i|TABS.get(i as usize)){
             self.select_workspace(tab.0);
@@ -148,7 +190,7 @@ impl Ui {
         true
     }
     fn redraw(&self){unsafe{RedrawWindow(self.hwnd.0,std::ptr::null(),std::ptr::null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);}}
-    fn body(&self)->RECT{
+    pub(super) fn body(&self)->RECT{
         let body=crate::island::frame().body;
         if body.right>body.left && body.bottom>body.top{return body}
         let mut r=RECT::default();unsafe{GetClientRect(self.hwnd.0,&mut r);}r
@@ -242,9 +284,11 @@ impl Ui {
         let selected_home=self.home_record().is_some();
         let (x,y,bw,bh)=if selected_home {(left+p(10),top+p(48),note_w,main_h-p(58))}
             else{(left+(panel_width-p(101))/2,(top+p(39)+bottom-p(28))/2-p(2),p(101),p(28))};
+        let image_area=rect(content.left+x,content.top+y+p(34),bw,(bh-p(57)).max(1));
+        let rich_home=self.layout_home_note(if home{self.home_record()}else{None},image_area);
         let textbox=|ctrl,on,x,y,w,h|{let n=p(3);place(ctrl,on,x+n,y+n,w-2*n,h-2*n);};
         if !notes{
-            place(self.buttons[0],home||utility,if home{x}else{left},if home{y}else{bottom-p(28)},if home{bw}else{(inner-p(56))/4-p(4)},if home{bh}else{p(29)});
+            place(self.buttons[0],home||utility,if home{x}else{left},if home{y}else{bottom-p(28)},if home{bw}else{(inner-p(56))/4-p(4)},if rich_home{p(31)}else if home{bh}else{p(29)});
             for i in 1..PRIMARY {
                 {place(self.buttons[i],utility && self.actions.len()>i,left+i as i32*((inner-p(56))/4),bottom-p(28),(inner-p(56))/4-p(4),p(28));}
             }
@@ -280,7 +324,7 @@ impl Ui {
                 focus_order.extend(self.header.iter().copied());
                 focus_order.extend(navigation.iter().map(|&(h,_)|h).filter(|&h|h!=self.collapse));
                 match self.page {
-                    "home"=>{focus_order.extend([self.home_pick,self.buttons[0]]);focus_order.extend(self.home_media_tabs());}
+                    "home"=>{focus_order.extend([self.home_pick,self.buttons[0]]);if let Some(view)=self.home_note_view(){focus_order.push(view.editor);}focus_order.extend(self.home_media_tabs());}
                     "notes"=>{focus_order.extend(self.note_tab_stops());}
                     page if editor_views::handles(page)=>focus_order.extend(self.editor_tab_stops()),
                     "settings"=>focus_order.extend(self.preference_tab_stops()),
@@ -292,7 +336,10 @@ impl Ui {
                 }
                 focus_order.push(self.collapse);
             }else{focus_order.extend([self.compact_tools,self.compact]);}
-            focus_order.retain(|hwnd|!hwnd.is_null() && unsafe{GetWindowLongW(*hwnd,GWL_STYLE) as u32&WS_VISIBLE!=0});
+            // Search and autosave can show the Notes list without laying out the page.
+            // Keep its tab position reserved. Windows skips it while it is hidden.
+            focus_order.retain(|hwnd|!hwnd.is_null() && ((notes && *hwnd==self.list)
+                || unsafe{GetWindowLongW(*hwnd,GWL_STYLE) as u32&WS_VISIBLE!=0}));
             if *self.tab_order.borrow()!=focus_order{
                 // IsDialogMessage follows sibling Z order, including Shift+Tab in reverse.
                 unsafe{
@@ -313,24 +360,47 @@ impl Ui {
         self.paint_surface(dc);
         if self.expanded{self.paint_workspace(dc);}
     }
+    fn header_text(&self)->HeaderText {
+        let (pom,watch)=core::timers(self);
+        for (run,label,ms) in [("pomEnd","Pomodoro",pom),("watchStart","Stopwatch",watch)] {
+            if core::setting(self,run,"0")!="0" {
+                return HeaderText{center:format!("{:02}:{:02}",ms/60000,ms/1000%60),status:Some((Icon::Timer,label.into()))}
+            }
+        }
+        HeaderText{
+            center:crate::shell::clock(core::setting(self,"center","time"),core::setting(self,"custom","Buddy")),
+            status:activity::home_media().map(|m|(Icon::Music,m)),
+        }
+    }
+    pub(crate) fn header_damage(&mut self)->Option<(Handle,RECT)> {
+        let header=self.header_text();
+        if self.last_header.as_ref()==Some(&header){return None}
+        self.last_header=Some(header);
+        let body=self.body();
+        if self.expanded {
+            Some((self.hwnd.0,RECT{bottom:body.top+self.px(46),..body}))
+        }else{
+            Some((self.compact,rect(0,0,body.right-body.left,body.bottom-body.top)))
+        }
+    }
+    pub(crate) fn compact_label(&mut self,s:&str){
+        if window_text(self.compact,1024)!=s {label(self.compact,s);}
+        if let Some((hwnd,area))=self.header_damage(){unsafe{InvalidateRect(hwnd,&area,0);}}
+    }
     pub(crate) fn paint_surface(&self,dc:HDC){
         let r=self.body();let (bg,_,ink,_)=self.appearance;let p=|n|self.px(n);
         let w=r.right-r.left;let h=r.bottom-r.top;
         let box_at=|x,y,w,h| rect(r.left+x,r.top+y,w,h);
         let frame=crate::island::frame();let progress=frame.progress.clamp(0.0,1.0);
-        let edge=chrome::divider(self.appearance);let muted=chrome::muted(self.appearance);
         fill(dc,r,bg);
+        if !self.expanded && !frame.animating{return}
+        let edge=mix(bg,chrome::divider(self.appearance),(255.0*progress).round() as u32);
+        let muted=chrome::muted(self.appearance);
         let rad=p((20.0+6.0*progress) as i32);
         panel(dc,rect(r.left,r.top-rad,w,h+rad),rad,bg,edge);
-        if !self.expanded && !frame.animating{return}
         let grip=mix(bg,muted,(150.0*frame.body_alpha).round() as u32);
         if frame.body_alpha>0.0{panel(dc,box_at((w-p(44))/2,h-p(8),p(44),p(3)),p(2),grip,grip);}
-        let clock=crate::shell::clock(core::setting(self,"center","time"),core::setting(self,"custom","Buddy"));
-        let mut center=clock;let mut left_status=None;
-        for (run,label,timer) in [("pomEnd","Pomodoro",core::timers(self).0),("watchStart","Stopwatch",core::timers(self).1)]{
-            if core::setting(self,run,"0")!="0" {let sec=timer/1000;center=format!("{:02}:{:02}",sec/60,sec%60);left_status=Some((Icon::Timer,label.to_owned()));break}
-        }
-        if left_status.is_none(){left_status=activity::home_media().map(|m|(Icon::Music,m));}
+        let HeaderText{center,status:left_status}=self.header_text();
         let progress=frame.header_progress.clamp(0.,1.);
         let header_height=p(39+(7.0*progress).round() as i32);
         let header_font=[4,5,6,7,2][(4.0*progress).round() as usize];
@@ -353,12 +423,24 @@ impl Ui {
         else if self.page=="home" {
             let panel_w=self.panel_width(inner);
             panel(dc,box_at(p(30),top+p(2),panel_w,bottom-top-p(2)),p(10),field,edge);
+            if let Some(note)=self.home_record().filter(|r|r.len()>7){
+                self.paint_home_stamp(dc,box_at(p(40),top+p(48),panel_w-p(20),bottom-top-p(58)),note);
+            }
             self.paint_home_media(dc,box_at(p(30),top,inner,bottom-top));
         } else if self.page=="notes" { self.paint_notes(dc,r); }
         else if editor_views::handles(self.page){self.paint_editors(dc,box_at(p(30),top,inner,bottom-top));}
         else if self.page=="settings" { self.paint_preferences(dc,box_at(p(30),top,inner,bottom-top)); }
         else if matches!(self.page,"audio"|"camera"|"studio"|"notifications"){self.paint_device_view(dc,box_at(p(30),top,inner,bottom-top));}
 
+    }
+
+    fn paint_home_stamp(&self,dc:HDC,r:RECT,note:&[String]){
+        let p=|n|self.px(n);
+        let muted=chrome::muted(self.appearance);
+        let stamp=notes_view::note_date(&note[6]);
+        text(dc,rect(r.left+p(10),r.bottom-p(21),r.right-r.left-p(80),p(15)),&format!("Updated {stamp}"),self.fonts[8],muted,LEFT);
+        let images=note.len().saturating_sub(7);
+        if images>0{text(dc,rect(r.right-p(80),r.bottom-p(21),p(70),p(15)),&format!("{images} image{}",if images==1{""}else{"s"}),self.fonts[8],muted,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);}
     }
 
     pub(crate) fn draw_item(&self,lp:isize)->bool{
@@ -422,19 +504,12 @@ impl Ui {
             icon_only=true;glyph=Some(if id==COLLAPSE{Icon::Up}else{Icon::Bell});size=if id==COLLAPSE{p(17)}else{p(18)};
             color=if id==COLLAPSE{muted}else{accent};face=if hot{mix(bg,ink,16)}else{bg};line=face;
         }else if id==COMPACT{
-            // The compact body lies under the bell. Preserve its shaped outline when printing children.
-            let rad=p(20);fill(dc,r,bg);panel(dc,rect(r.left,r.top-rad,tw,th+rad),rad,bg,edge);
+            // The window region clips this fill to the compact island's rounded corners.
+            fill(dc,r,bg);
+            let HeaderText{center,status}=self.header_text();
             let display=if self.paused{"Buddy paused".to_owned()} else if let Some(msg)=activity::compact_preview(){msg}
-                else if let Some(msg)=core::due_title(self){format!("Reminder · {msg}")}else{
-                    let (pom,watch)=core::timers(self);
-                    if core::setting(self,"pomEnd","0")!="0"{format!("{:02}:{:02}",pom/60000,pom/1000%60)}
-                    else if core::setting(self,"watchStart","0")!="0"{format!("{:02}:{:02}",watch/60000,watch/1000%60)}
-                    else{crate::shell::clock(core::setting(self,"center","time"),core::setting(self,"custom","Buddy"))}
-                };
-            let transient=if core::setting(self,"pomEnd","0")!="0"{Some((Icon::Timer,"Pomodoro".to_string()))}
-                else if core::setting(self,"watchStart","0")!="0"{Some((Icon::Timer,"Stopwatch".to_string()))}
-                else{activity::home_media().map(|m|(Icon::Music,m))};
-            if let Some((glyph,s))=transient{
+                else if let Some(msg)=core::due_title(self){format!("Reminder · {msg}")}else{center};
+            if let Some((glyph,s))=status{
                 icon(dc,r.left+p(18),r.top+(th-p(16))/2,p(16),glyph,muted,bg);
                 text(dc,rect(r.left+p(40),r.top,tw/3-p(40),th),&s,self.fonts[3],muted,LEFT);
             }
@@ -454,10 +529,10 @@ impl Ui {
                     icon(dc,r.left+p(10),r.top+p(9),p(17),Icon::Note,accent,face);
                     text(dc,rect(r.left+p(32),r.top+p(6),tw-p(65),p(24)),if note[1].is_empty(){"Untitled note"}else{&note[1]},self.fonts[1],ink,LEFT);
                     icon(dc,r.right-p(25),r.top+p(10),p(13),Icon::External,muted,face);
-                    text(dc,rect(r.left+p(10),r.top+p(35),tw-p(20),th-p(62)),if note[2].is_empty(){"Empty note"}else{&note[2]},self.fonts[3],muted,DT_WORDBREAK);
-                    let stamp=notes_view::note_date(&note[6]);
-                    text(dc,rect(r.left+p(10),r.bottom-p(21),tw-p(80),p(15)),&format!("Updated {stamp}"),self.fonts[8],muted,LEFT);
-                    let images=note.len().saturating_sub(7);if images>0{text(dc,rect(r.right-p(80),r.bottom-p(21),p(70),p(15)),&format!("{images} image{}",if images==1{""}else{"s"}),self.fonts[8],muted,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);}
+                    if th>p(31){
+                        text(dc,rect(r.left+p(10),r.top+p(35),tw-p(20),th-p(62)),if note[2].is_empty(){"Empty note"}else{&note[2]},self.fonts[3],muted,DT_WORDBREAK);
+                        self.paint_home_stamp(dc,r,note);
+                    }
                     return true
                 }
                 glyph=Some(Icon::Note);

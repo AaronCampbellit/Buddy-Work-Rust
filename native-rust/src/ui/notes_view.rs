@@ -130,6 +130,36 @@ impl Ui {
         self.edited_row().map(|r| note_date(&r[6])).unwrap_or_default()
     }
 
+    fn note_title_bounds(&self,r:RECT)->RECT {
+        RECT{left:r.left+self.px(7),right:r.right-self.px(4),top:r.top+self.px(5),bottom:r.bottom-self.px(3)}
+    }
+
+    fn update_sidebar_visibility(&self,batch:&ChildLayout,r:RECT) {
+        batch.place(self.list,!self.note_ids.is_empty(),r.left,r.top,r.right-r.left,r.bottom-r.top);
+        unsafe{InvalidateRect(self.hwnd.0,&r,0);}
+    }
+
+    pub(super) fn save_note_edits(&mut self) {
+        let stamp=self.note_stamp();
+        let list_was_empty=self.note_ids.is_empty();
+        if let Err(e)=core::save_note(self){self.error(&e);return}
+        let stamp_changed=stamp!=self.note_stamp();
+        let list_changed=list_was_empty!=self.note_ids.is_empty();
+        if !self.expanded || !(stamp_changed || list_changed){return}
+        let frame=crate::island::frame();
+        let g=self.note_geometry(if frame.animating{frame.expanded_body}else{self.body()});
+        let batch=ChildLayout::new(frame.animating);
+        if stamp_changed {
+            let r=self.note_title_bounds(g.title);
+            batch.place(self.input_box,true,r.left,r.top,r.right-r.left,r.bottom-r.top);
+            let header=RECT{right:g.updated.right,..g.title};
+            unsafe{InvalidateRect(self.hwnd.0,&header,0);}
+        }
+        if list_changed {self.update_sidebar_visibility(&batch,g.list);}
+        batch.apply();
+        crate::workspace_layout_changed(self.hwnd.0);
+    }
+
     pub(super) fn layout_notes(&self, visible: bool, island: RECT) {
         if !visible {
             if let Some(c) = self.note_controls.get() {
@@ -174,7 +204,7 @@ impl Ui {
         move_to(self.search_box, RECT { left: g.search.left+p(30), right:g.search.right-p(5), top:g.search.top+p(7), bottom:g.search.bottom-p(5) }, true);
         move_to(self.buttons[0], g.add, true);
         move_to(self.list, g.list, !self.note_ids.is_empty());
-        move_to(self.input_box, RECT {left:g.title.left+p(7),right:g.title.right-p(4),top:g.title.top+p(5),bottom:g.title.bottom-p(3)}, edit);
+        move_to(self.input_box, self.note_title_bounds(g.title), edit);
         for h in self.buttons.iter().skip(1) { show(*h, false); }
         move_to(c.close, g.close, edit);
         move_to(c.schedule, g.reminder, edit);
@@ -291,6 +321,19 @@ impl Ui {
 
     pub(super) fn note_command(&mut self, id:u16, code:u16)->bool {
         if self.page!="notes" { return false; }
+        if id==SEARCH && code==EN_CHANGE as u16 {
+            let was_empty=self.note_ids.is_empty();
+            self.search=window_text(self.search_box,32768);
+            core::note_rows(self);
+            if self.expanded && (was_empty || self.note_ids.is_empty()) {
+                let frame=crate::island::frame();
+                let batch=ChildLayout::new(frame.animating);
+                let g=self.note_geometry(if frame.animating{frame.expanded_body}else{self.body()});
+                self.update_sidebar_visibility(&batch,g.list);
+                batch.apply();
+            }
+            return true
+        }
         if matches!(id, INPUT|inline_images::NOTE_EDITOR) && code==EN_CHANGE as u16 && self.active_note.is_some() {
             self.dirty_note=true;
             unsafe { SetTimer(self.input_box, AUTOSAVE as usize, 350, None); }
@@ -299,7 +342,7 @@ impl Ui {
         match id {
             AUTOSAVE => {
                 if self.dirty_note && self.active_note.is_some() {
-                    if let Err(e)=core::save_note(self){self.error(&e);}else{self.layout();}
+                    self.save_note_edits();
                 }
             }
             CLOSE if code==BN_CLICKED as u16 => {

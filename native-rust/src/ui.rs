@@ -9,12 +9,15 @@ mod workspaces_page;
 mod notes_view;
 mod preferences;
 mod scroll_pane;
+pub(crate) mod slider;
 pub(crate) use scroll_pane::WheelMotion;
 mod devices_view;
+pub(crate) use devices_view::CAMERA_OPTIONS_READY;
 mod editor_views;
 mod editor_navigation;
 mod home_media;
 mod notification_popup;
+pub(crate) use notification_popup::{refresh as refresh_notification_popup,is_open as notification_popup_open};
 use widgets_page::WidgetsPage;
 use island_view::*;
 
@@ -44,6 +47,7 @@ pub(crate) fn window_text(h:Handle,max:usize)->String{
         let n=GetWindowTextW(h,s.as_mut_ptr(),s.len() as i32).max(0) as usize;String::from_utf16_lossy(&s[..n])}
 }
 fn label(h:Handle,s:&str){unsafe{SetWindowTextW(h,wide(s).as_ptr());}}
+fn caption(h:Handle,value:&str){if window_text(h,2048)!=value{label(h,value)}}
 pub(crate) fn show(h:Handle,v:bool){unsafe{if (GetWindowLongW(h,GWL_STYLE) as u32&WS_VISIBLE!=0)!=v{ShowWindow(h,if v{SW_SHOWNA}else{SW_HIDE});}}}
 fn add(hwnd:Handle,class:&str,name:&str,id:u16,style:u32,edge:u32,font:HFONT)->Handle{
     unsafe {
@@ -147,10 +151,12 @@ pub struct Ui {
     pub(crate) last_removed:Option<crate::core::DeletedNote>,pub(crate) actions:Vec<(&'static str,&'static str)>,
     navigation:Vec<&'static str>,pub(crate) nav:Handle,pub(crate) list:Handle,pub(crate) input_box:Handle,pub(crate) detail_box:Handle,
     title:Handle,input_label:Handle,detail_label:Handle,notice:Handle,more:Handle,more_go:Handle,compact:Handle,compact_tools:Handle,
+    last_header:Option<HeaderText>,
     pub(crate) images:inline_images::Controls,
     workspaces_page:std::cell::OnceCell<workspaces_page::WorkspacesPage>,
     note_controls:std::cell::OnceCell<notes_view::NoteControls>,
     preferences:std::cell::OnceCell<preferences::Preferences>,
+    home_images:std::cell::OnceCell<Result<inline_images::Controls,String>>,
     home_media:std::cell::OnceCell<home_media::Controls>,
     editor_views:std::cell::OnceCell<editor_views::EditorViews>,
     devices_view:std::cell::OnceCell<devices_view::DevicesView>,
@@ -168,7 +174,8 @@ impl Ui{
         let (records,read_error)=match storage::load(&profile){Ok(s)=>(s,None),Err(e)=>(Default::default(),Some(e))};
         Self::from_records(hwnd,profile,isolated,records,read_error)
     }
-    pub(crate) fn from_records(hwnd:HWND,profile:PathBuf,isolated:bool,records:storage::Records,read_error:Option<String>)->Result<Self,String>{
+    pub(crate) fn from_records(hwnd:HWND,profile:PathBuf,isolated:bool,mut records:storage::Records,read_error:Option<String>)->Result<Self,String>{
+        workspace::retain_clipboard(&mut records);
         let fonts=island_view::fonts(1.0);
         let font=fonts[0];
         let head_font=fonts[2];
@@ -211,7 +218,7 @@ impl Ui{
         Ok(Self{hwnd,profile,records,page:"home",isolated,pending_widget_note:None,pending_page:None,read_error,paused:false,expanded:isolated,collapsed_at:None,opened_by_hover:false,
             hidden_until:None,camera_check:Instant::now(),call_state:None,locked:false,suppressed:false,new_note:false,dirty_note:false,due_note:None,active_note:None,search:String::new(),note_ids:vec![],note_list_model:None,note_list,utility_list:list,
             last_removed:None,actions:vec![],navigation:PAGES.iter().map(|p|p.0).collect(),nav,list,input_box,detail_box,title,input_label,detail_label,notice,more,more_go,compact,compact_tools,buttons,
-            images,widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),preferences:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,zoom:100,quitting:false})
+            last_header:None,images,home_images:Default::default(),widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),preferences:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,zoom:100,quitting:false})
     }
     fn widgets_page(&self)->&WidgetsPage{
         self.widgets_page.get_or_init(||WidgetsPage::new(self.hwnd.0,self.fonts[0]))
@@ -338,6 +345,9 @@ impl Ui{
     }
     pub(crate) fn run_action(&mut self,key:&str){
         let page=self.page;
+        if page=="studio" && matches!(key,"inventory"|"modes"){
+            self.start_input_picker(key,self.hwnd.0);return
+        }
         let result=match page{"audio"|"camera"|"studio"|"ocr"=>devices::action(self,page,key),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::action(self,page,key),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::action(self,page,key),_=>core::action(self,page,key)};
         match result{Ok(s) if !s.is_empty()=>self.status(&s),Err(s)=>self.error(&s),_=>{}}
         self.layout();
@@ -350,7 +360,7 @@ impl Ui{
         if id==NAV && code==LBN_SELCHANGE as u16{let index=unsafe{SendMessageW(self.nav,LB_GETCURSEL,0,0)};if let Some(&p)=self.navigation.get(index as usize){self.switch_page(p);}}
         else if id==LIST && code==LBN_DBLCLK as u16 && matches!(self.page,"quick"|"files"|"downloads"|"clipboard"|"markup"){self.run_action("activate");}
         else if id==LIST && (code==LBN_SELCHANGE as u16 || code==LBN_DBLCLK as u16){self.run_action("select");}
-        else if (id==INPUT||id==DETAIL||id==inline_images::NOTE_EDITOR) && self.page=="notes"{if code==EN_CHANGE as u16 && self.active_note.is_some(){self.dirty_note=true;}if code==EN_KILLFOCUS as u16 && self.dirty_note{if let Err(e)=core::save_note(self){self.error(&e)}}}
+        else if (id==INPUT||id==DETAIL||id==inline_images::NOTE_EDITOR) && self.page=="notes"{if code==EN_CHANGE as u16 && self.active_note.is_some(){self.dirty_note=true;}if code==EN_KILLFOCUS as u16 && self.dirty_note{self.save_note_edits();}}
         else if id==COMPACT_TOOLS {notification_popup::toggle(self);}
         else if id==COMPACT {crate::shell::expand(self,true);}
         else if id==MORE_GO{let n=unsafe{SendMessageW(self.more,CB_GETCURSEL,0,0)};if n>=0{if let Some(&(key,_))=self.actions.get(n as usize+PRIMARY){self.run_action(key);}}}
@@ -369,8 +379,10 @@ impl Ui{
         unsafe{SendMessageW(self.more,CB_RESETCONTENT,0,0);for (_,s) in self.actions.iter().skip(PRIMARY){SendMessageW(self.more,CB_ADDSTRING,0,wide(s).as_ptr() as isize);}SendMessageW(self.more,CB_SETCURSEL,0,0);}
     }
     pub(crate) fn apply_appearance(&mut self){
+        let previous=self.appearance;
         self.appearance=crate::shell::palette(self);
         NATIVE_COLORS.set(Some(ControlPaint { owner: self.hwnd.0, title: self.title, list: self.list, colors: self.appearance }));
+        if previous!=self.appearance{slider::update_colors(self.hwnd.0);}
         chrome::scroll::set_palette(self.appearance.0);
         chrome::menu::set_colors(self.appearance);
         let size=(self.scale()*100.0).round() as i32;
@@ -387,10 +399,7 @@ impl Ui{
         }
         unsafe{RedrawWindow(self.hwnd.0,std::ptr::null(),std::ptr::null_mut(),RDW_ALLCHILDREN|RDW_ERASE|RDW_INVALIDATE);}
     }
-    pub(crate) fn compact_label(&self,s:&str){
-        if window_text(self.compact,1024)!=s {label(self.compact,s);}
-        unsafe{InvalidateRect(self.hwnd.0,std::ptr::null(),0);}
-    }
+
 }
 impl Drop for Ui {
     fn drop(&mut self) {

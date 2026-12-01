@@ -5,6 +5,9 @@ use image::{GenericImageView, Rgba, RgbaImage};
 use std::{env,fs};
 
 unsafe fn render(hwnd:HWND,area:RECT)->RgbaImage {
+    render_layers(hwnd,area,true)
+}
+unsafe fn render_layers(hwnd:HWND,area:RECT,children:bool)->RgbaImage {
     let mut client=RECT::default();assert_ne!(GetClientRect(hwnd,&mut client),0);
     let (w,h)=(client.right,client.bottom);
     assert!(area.left>=0 && area.top>=0 && area.right<=w && area.bottom<=h);
@@ -20,7 +23,8 @@ unsafe fn render(hwnd:HWND,area:RECT)->RgbaImage {
     // region. The native surfaces never use this color.
     let bytes=w as usize*h as usize*4;
     for px in std::slice::from_raw_parts_mut(bits.cast::<u8>(),bytes).chunks_exact_mut(4){px.copy_from_slice(&[219,33,233,0]);}
-    SendMessageW(hwnd,WM_PRINT,dc as _,(PRF_CLIENT|PRF_NONCLIENT|PRF_ERASEBKGND|PRF_CHILDREN) as _);
+    let flags=PRF_CLIENT|PRF_NONCLIENT|PRF_ERASEBKGND;
+    SendMessageW(hwnd,WM_PRINT,dc as _,(if children{flags|PRF_CHILDREN}else{flags}) as _);
     GdiFlush();
     let pixels=std::slice::from_raw_parts(bits.cast::<u8>(),bytes);
     let result=RgbaImage::from_fn((area.right-area.left) as u32,(area.bottom-area.top) as u32,|x,y|{
@@ -42,12 +46,12 @@ unsafe fn create_app(folder:&Path,open:bool,widgets:&[island::Widget])->HWND {
     let name=wide(CLASS);let inst=GetModuleHandleW(null());
     let class=WNDCLASSW{lpfnWndProc:Some(window_proc),hInstance:inst,lpszClassName:name.as_ptr(),..Default::default()};
     RegisterClassW(&class);
-    let hwnd=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,name.as_ptr(),wide("Isolated Buddy visual capture").as_ptr(),
+    let hwnd=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_COMPOSITED,name.as_ptr(),wide("Isolated Buddy visual capture").as_ptr(),
         WS_POPUP|WS_CLIPCHILDREN,0,0,840,300,null_mut(),null_mut(),inst,null());
     assert!(!hwnd.is_null());
     let mut ui=Ui::new(TypedWindow(hwnd),folder.to_owned(),true).unwrap();
     assert!(ui.read_error.is_none(),"fixture unreadable {:?}",ui.read_error);
-    ui.expanded=open;ui.zoom=core::setting(&ui,"scale","100").parse().unwrap();
+    ui.expanded=open;ui.zoom=ui::slider::interface_scale(&ui);
     let layout=island::Layout::new(RECT{left:0,top:0,right:1920,bottom:1080},96,ui.zoom,island::Placement::Center,300,widgets);
     let host=layout.host;island::configure(layout,open);island::request(open,true);
     SetWindowPos(hwnd,null_mut(),host.left,host.top,host.right-host.left,host.bottom-host.top,SWP_NOZORDER|SWP_NOACTIVATE);
@@ -153,6 +157,59 @@ fn capture_real_workspaces_and_cards() {
         for im in images{assert!(fixture_pixels(&im)>=120,"saved image colors in native frame {:?}",im.dimensions());}
     });
     if supplied.is_none(){fs::remove_dir_all(fixtures).unwrap();}
+}
+
+#[test]
+#[ignore="captures the collapsed window and its controls on a private Windows desktop"]
+fn compact_island_has_no_painted_border(){
+    let root=env::temp_dir().join(format!("Buddy-compact-edge-{}-{}",std::process::id(),core::now()));
+    workspace::with_private_test_desktop(||unsafe{
+        for theme in ["light","dark"]{
+            for zoom in ["75","80","85","90","95","100","150"]{
+                let folder=root.join(format!("{theme}-{zoom}"));
+                let mut records=storage::Records::new();
+                let reduce_motion=if zoom=="100"{"off"}else{"on"};
+                records.insert("settings".into(),[["theme",theme],["scale",zoom],["motion",reduce_motion]]
+                    .map(|row|row.map(str::to_owned).to_vec()).to_vec());
+                storage::save(&folder,&records).unwrap();
+                let hwnd=create_app(&folder,false,&[]);
+                let bg=read_ui(|u|u.appearance.0).unwrap();
+                let face=Rgba([bg as u8,(bg>>8) as u8,(bg>>16) as u8,255]);
+                let check=||{
+                    let body=island::frame().body;
+                    for children in [false,true]{
+                        let image=render_layers(hwnd,body,children);
+                        let (w,h)=image.dimensions();
+                        assert_eq!(image[(0,0)],face,"square top corner in {theme} at {zoom}%");
+                        assert_eq!(image[(0,h-1)][3],0,"rounded bottom corner");
+                        for (x,y,pixel) in image.enumerate_pixels(){
+                            if pixel[3]!=0 && (x<h/3 || x>=w-h/3 || y<2 || y>=h-2){
+                                assert_eq!(*pixel,face,"compact edge at ({x},{y}) in {theme} at {zoom}% with children={children}");
+                            }
+                        }
+                    }
+                };
+                let settle=|open| {
+                    with_ui(|u|shell::expand(u,open));
+                    if island::frame().animating{
+                        with_ui(|u|shell::capture_transition_at(u,std::time::Duration::from_millis(300)));
+                    }
+                    assert!(!island::frame().animating && island::frame().expanded==open);
+                };
+                check();
+                settle(true);
+                let open=render_layers(hwnd,island::frame().body,false);
+                assert_ne!(open[(open.width()/2,open.height()-1)],face,"expanded edge");
+                settle(false);
+                check();
+                if let Some(output)=env::var_os("BUDDY_UI_CAPTURE_DIR"){
+                    save(Path::new(&output),&format!("compact-{theme}-{zoom}"),&render(hwnd,island::frame().body));
+                }
+                close_app(hwnd);
+            }
+        }
+    });
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -575,6 +632,78 @@ fn idle_pinned_preview_contains_the_actual_inline_art_and_rejects_edited_data(){
 }
 
 #[test]
+#[ignore="measure repaint regions on a private Windows desktop"]
+fn idle_and_note_autosave_leave_the_workspace_quiet() {
+    unsafe extern "system" fn count_layouts(h:HWND,msg:u32,w:usize,l:isize,id:usize,data:usize)->isize{
+        // Layout sends WM_SETFONT to these controls even when their size is unchanged.
+        if msg==WM_SETFONT {
+            let count=&*(data as *const Cell<u32>);
+            count.set(count.get()+1);
+        }
+        if msg==WM_NCDESTROY {RemoveWindowSubclass(h,Some(count_layouts),id);}
+        DefSubclassProc(h,msg,w,l)
+    }
+    let folder=env::temp_dir().join(format!("Buddy-repaint-{}-{}",std::process::id(),core::now()));
+    storage::save(&folder,&storage::Records::new()).unwrap();
+    workspace::with_private_test_desktop(||unsafe{
+        let layouts=Cell::new(0u32);
+        let h=create_app(&folder,true,&[]);
+        with_ui(|u|{core::set(u,"center","custom");core::set(u,"custom","Static clock");u.navigate("notes");u.run_action("new");});
+        let (editor,title,list)=read_ui(|u|(u.images.editor,u.input_box,u.list)).unwrap();
+        assert_eq!(GetWindowLongW(list,GWL_STYLE) as u32 & WS_VISIBLE,0);
+        SetFocus(editor);
+        assert_ne!(SetWindowSubclass(title,Some(count_layouts),1,&layouts as *const _ as _),0);
+        with_ui(|u|u.layout());
+        assert!(layouts.replace(0)>0,"the probe must observe a full layout on this station");
+        SendMessageW(editor,WM_CHAR,b'a' as _,0);
+        SendMessageW(title,WM_TIMER,2805,0);
+        assert_ne!(GetWindowLongW(list,GWL_STYLE) as u32 & WS_VISIBLE,0,"first save shows the sidebar row");
+        SendMessageW(editor,WM_CHAR,b'b' as _,0);
+        SendMessageW(title,WM_TIMER,2805,0);
+        assert_eq!(storage::load(&folder).unwrap()["notes"][0][2],"ab");
+        assert_eq!(GetFocus(),editor);
+        assert_eq!(layouts.get(),0,"typing and autosave laid out the whole Notes workspace");
+        let search=GetDlgItem(h,186);
+        SetWindowTextW(search,wide("missing").as_ptr());
+        assert_eq!(GetWindowLongW(list,GWL_STYLE) as u32 & WS_VISIBLE,0);
+        SetWindowTextW(search,wide("ab").as_ptr());
+        assert_ne!(GetWindowLongW(list,GWL_STYLE) as u32 & WS_VISIBLE,0);
+        assert_eq!(layouts.get(),0,"filtering the list laid out the editor");
+        SendMessageW(h,WM_TIMER,1,0);
+        with_ui(|u|{
+            assert!(u.header_damage().is_none(),"a settled header scheduled another repaint");
+            core::set(u,"custom","New clock");
+            let (target,area)=u.header_damage().expect("updated clock needs a repaint");
+            assert_eq!(target,h);
+            assert!(area.bottom<=island::frame().body.top+46);
+            assert!(u.header_damage().is_none());
+        });
+        with_ui(|u|u.navigate("rewrite"));
+        let back=GetDlgItem(h,3300);
+        assert_ne!(SetWindowSubclass(back,Some(count_layouts),1,&layouts as *const _ as _),0);
+        layouts.set(0);
+        let source=GetDlgItem(h,3305);
+        let submit=GetDlgItem(h,3302);
+        SetFocus(source);SendMessageW(source,WM_CHAR,b'x' as _,0);
+        assert_eq!(ui::window_text(source,20),"x");
+        assert_eq!(read_ui(|u|u.detail()).unwrap(),"x","the native edit notified the backing model");
+        assert_ne!(IsWindowEnabled(submit),0,"typing enabled Rewrite");
+        SendMessageW(source,WM_CHAR,8,0);
+        assert_eq!(IsWindowEnabled(submit),0);
+        assert_eq!(layouts.get(),0,"typing in Rewrite laid out unrelated controls");
+        with_ui(|u|u.navigate("ocr"));
+        layouts.set(0);
+        SetFocus(title);SendMessageW(title,WM_CHAR,b'x' as _,0);
+        assert_ne!(IsWindowEnabled(submit),0);
+        SendMessageW(title,WM_CHAR,8,0);
+        assert_eq!(IsWindowEnabled(submit),0);
+        assert_eq!(layouts.get(),0,"typing in OCR laid out unrelated controls");
+        close_app(h);
+    });
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 #[ignore="time a populated synthetic profile on a private Windows desktop"]
 fn thousand_note_pinned_idle_and_autosave() {
     use std::time::{Duration, Instant};
@@ -705,4 +834,263 @@ fn note_titles_and_header_tools_at_three_scales() {
         close_app(hwnd);
     });
     if supplied.is_none(){fs::remove_dir_all(fixtures).unwrap();}
+}
+
+#[test]
+#[ignore="real RichEdit, clipboard and context menus on a private Windows desktop"]
+fn home_note_images_keep_the_size_of_each_paste(){
+    use windows_sys::Win32::UI::Controls::EM_SETSEL;
+    use windows::Win32::UI::Controls::RichEdit::EM_GETSCROLLPOS;
+    use sha2::{Digest,Sha256};
+    use inline_images::ImageSize;
+
+    // Drive the menu on this private desktop. EndMenu bounds a missing mnemonic.
+    unsafe extern "system" fn choose_size(owner:HWND,_:u32,id:usize,_:u32){
+        let popup=FindWindowW(wide("#32768").as_ptr(),null());
+        if id==2{EndMenu();return}
+        if !popup.is_null(){
+            PostMessageW(popup,WM_CHAR,id,0);
+            KillTimer(owner,id);
+        }
+    }
+    unsafe fn dispatch_size_command(hwnd:HWND)->bool{
+        let mut command=MSG::default();
+        let mut resized=false;
+        while PeekMessageW(&mut command,hwnd,WM_COMMAND,WM_COMMAND,PM_REMOVE)!=0{
+            resized|=inline_images::control_action(command.wParam as u16)==Some("image-size");
+            DispatchMessageW(&command);
+        }
+        resized
+    }
+    unsafe fn size_menu(hwnd:HWND,editor:HWND,cp:usize,dx:i32,key:u8){
+        let mut point=POINT::default();
+        SendMessageW(editor,0xd6,&mut point as *mut _ as _,cp as isize); // EM_POSFROMCHAR
+        point.x+=dx;point.y+=16;ClientToScreen(editor,&mut point);
+        SetTimer(editor,key as usize,30,Some(choose_size));SetTimer(editor,2,2500,Some(choose_size));
+        SendMessageW(editor,WM_CONTEXTMENU,editor as _,(point.x as isize&65535)|(point.y as isize)<<16);
+        KillTimer(editor,key as usize);KillTimer(editor,2);
+        assert!(dispatch_size_command(hwnd),"image size menu command");
+    }
+
+    // Inspect the extent that RichEdit actually lays out, independently of
+    // Buddy's saved width. The test station uses the normal 100% view.
+    unsafe fn dimensions(editor:HWND)->(i32,i32){
+        use windows::{core::Interface,Win32::UI::Controls::RichEdit::*};
+        let mut ole=null_mut();
+        SendMessageW(editor,EM_GETOLEINTERFACE,0,&mut ole as *mut _ as _);
+        let rich=IRichEditOle::from_raw(ole);
+        let mut object=REOBJECT{cbStruct:std::mem::size_of::<REOBJECT>() as u32,..Default::default()};
+        rich.GetObject(0,&mut object,REO_GETOBJ_NO_INTERFACES).unwrap();
+        let px=|n:i32|(f64::from(n)*96./2540.).round() as i32;
+        (px(object.sizel.cx),px(object.sizel.cy))
+    }
+    unsafe fn drag_image(hwnd:HWND,editor:HWND,dx:i32,dy:i32,cancel:bool){
+        let mut at=POINT::default();
+        SendMessageW(editor,0xd6,&mut at as *mut _ as _,12);
+        let (w,h)=dimensions(editor);
+        let (mut num,mut den)=(0u32,0u32);
+        SendMessageW(editor,windows::Win32::UI::Controls::RichEdit::EM_GETZOOM,&mut num as *mut _ as _,&mut den as *mut _ as _);
+        let scale=if den==0{1.0}else{f64::from(num)/f64::from(den)};
+        let px=|n:i32|(f64::from(n)*scale).round() as i32;
+        let coord=|dx:i32,dy:i32|((at.x+px(w)-3+dx) as isize&65535)|((at.y+px(h)-3+dy) as isize)<<16;
+        SendMessageW(editor,WM_LBUTTONDOWN,1,coord(0,0));
+        assert_eq!(GetCapture(),editor,"corner starts a drag");
+        SendMessageW(editor,WM_MOUSEMOVE,1,coord(dx,dy));
+        if cancel{SendMessageW(editor,WM_KEYDOWN,27,0);}
+        SendMessageW(editor,WM_LBUTTONUP,0,coord(dx,dy));
+        assert_ne!(GetCapture(),editor);
+        assert_eq!(dispatch_size_command(hwnd),!cancel,"only release should commit a drag");
+    }
+
+    let profile=env::temp_dir().join(format!("Buddy-home-images-{}-{}",std::process::id(),core::now()));
+    let original=include_bytes!("../tests/fixtures/buddy-ocr.png");
+    let id=format!("{:x}",Sha256::digest(original));
+    storage::write_protected(&profile.join("images").join(format!("{id}.dpapi")),original).unwrap();
+    let row=|fields:&[&str]|fields.iter().map(|v|v.to_string()).collect::<Vec<_>>();
+    let body="Reference A\n\nReference B\n";
+    let mut records=storage::Records::new();
+    records.insert("settings".into(),vec![row(&["homeNote","ref"]),row(&["theme","light"])]);
+    records.insert("notes".into(),vec![row(&["ref","Reference sheet",body,"0","1","","1"])]);
+    records.insert("clipboard".into(),vec![row(&["image",&id,"1","0","800","240"])]);
+    storage::save(&profile,&records).unwrap();
+    workspace::with_private_test_desktop(||unsafe{
+        let hwnd=create_app(&profile,true,&[]);
+        with_ui(|ui|{
+            ui.navigate("clipboard");ui.select_row(0);
+            workspace::action(ui,"clipboard","copy").unwrap();
+            ui.navigate("notes");
+        });
+        let edit=GetDlgItem(hwnd,inline_images::NOTE_EDITOR as i32);
+        for cp in [12,body.len()+1]{
+            SendMessageW(edit,EM_SETSEL,cp,cp as _);SendMessageW(edit,WM_PASTE,0,0);
+        }
+        with_ui(|ui|ui.navigate("home"));
+        let home=GetDlgItem(hwnd,inline_images::HOME_BODY as i32);
+        assert_ne!(GetWindowLongW(home,GWL_STYLE) as u32&WS_VISIBLE,0);
+        assert_ne!(GetWindowLongW(home,GWL_STYLE) as u32&ES_READONLY as u32,0);
+        let check=|ui:&Ui,size:ImageSize|{
+            let view=if ui.page=="home"{ui.home_note_view().unwrap()}else{&ui.images};
+            let (text,pics)=view.contents().unwrap();
+            assert_eq!(text,body);assert_eq!(pics.len(),2);
+            assert_eq!(pics[0].id,pics[1].id);
+            assert_eq!((pics[0].offset,pics[1].offset),(12,body.len()));
+            assert_eq!(pics[0].size,size);
+            assert_eq!(pics[1].size,inline_images::ImageSize::Preview);
+        };
+        read_ui(|u|check(u,ImageSize::Preview)).unwrap();
+        with_ui(|ui|{
+            let layout=island::Layout::new(RECT{left:0,top:0,right:1920,bottom:1080},96,100,island::Placement::Center,460,&[]);
+            let host=layout.host;island::configure(layout,true);island::request(true,true);
+            SetWindowPos(hwnd,null_mut(),host.left,host.top,host.right-host.left,host.bottom-host.top,SWP_NOZORDER|SWP_NOACTIVATE);
+            island::apply_region(hwnd,&island::frame());ui.layout();
+        });
+        let capture=|hwnd,name|if let Some(dir)=env::var_os("BUDDY_UI_CAPTURE_DIR"){
+            save(&PathBuf::from(dir),name,&render(hwnd,island::frame().body));
+        };
+        capture(hwnd,"home-note-thumbnails");
+        drag_image(hwnd,home,140,42,false);
+        assert_eq!(dimensions(home),(352,106));
+        capture(hwnd,"home-note-resized");
+        size_menu(hwnd,home,12,16,b'f');
+        read_ui(|u|{assert_eq!(u.page,"home");check(u,ImageSize::Full)}).unwrap();
+        capture(hwnd,"home-note-full-size");
+        // The original fixture has two lines of black lettering. Its full-sized
+        // glyphs cover substantially more of the Home body than a thumbnail.
+        let full=render(hwnd,island::frame().body);
+        assert!(ink(&full,48,173,690,140)>1000,"the original reference paints inside Home");
+        // Reach the right edge of an 800px reference inside the narrower card.
+        let mut range=SCROLLINFO{cbSize:std::mem::size_of::<SCROLLINFO>() as _,fMask:SIF_PAGE|SIF_RANGE,..Default::default()};
+        assert_ne!(GetScrollInfo(home,SB_HORZ,&mut range),0);
+        assert!(range.nMax-range.nMin+1>range.nPage as i32);
+        SendMessageW(home,WM_HSCROLL,SB_RIGHT as _,0);
+        let mut scroll=POINT::default();
+        SendMessageW(home,EM_GETSCROLLPOS,0,&mut scroll as *mut _ as _);
+        assert!(scroll.x>0,"oversized references can be scrolled horizontally");
+        close_app(hwnd);
+        let reopened=create_app(&profile,true,&[]);
+        read_ui(|u|check(u,ImageSize::Full)).unwrap();
+        SendMessageW(GetDlgItem(reopened,ui::ACTION as i32),BM_CLICK,0,0);
+        read_ui(|u|{assert_eq!(u.page,"notes");check(u,ImageSize::Full)}).unwrap();
+        let edit=GetDlgItem(reopened,inline_images::NOTE_EDITOR as i32);
+        // Click well beyond the old thumbnail's right edge.
+        size_menu(reopened,edit,12,160,b'v');
+        read_ui(|u|check(u,ImageSize::Preview)).unwrap();
+        with_ui(|u|u.navigate("home"));
+        read_ui(|u|check(u,ImageSize::Preview)).unwrap();
+        let home=GetDlgItem(reopened,inline_images::HOME_BODY as i32);
+        assert_eq!(dimensions(home),(212,64));
+        drag_image(reopened,home,140,42,true);
+        read_ui(|u|check(u,ImageSize::Preview)).unwrap();
+        drag_image(reopened,home,140,42,false);
+        assert_eq!(dimensions(home),(352,106));
+        read_ui(|u|check(u,ImageSize::Width(352))).unwrap();
+        close_app(reopened);
+
+        let restored=create_app(&profile,true,&[]);
+        read_ui(|u|check(u,ImageSize::Width(352))).unwrap();
+        SendMessageW(GetDlgItem(restored,ui::ACTION as i32),BM_CLICK,0,0);
+        let edit=GetDlgItem(restored,inline_images::NOTE_EDITOR as i32);
+        assert_eq!(dimensions(edit),(352,106));
+        with_ui(|u|{u.zoom=150;u.layout();});
+        drag_image(restored,edit,-150,-45,false);
+        with_ui(|u|{u.zoom=100;u.layout();});
+        assert_eq!(dimensions(edit),(252,76));
+        read_ui(|u|check(u,ImageSize::Width(252))).unwrap();
+        with_ui(|u|{core::set(u,"scale","75");shell::position(u);u.navigate("home");});
+        let home=GetDlgItem(restored,inline_images::HOME_BODY as i32);
+        let (mut num,mut den)=(0u32,0u32);
+        SendMessageW(home,windows::Win32::UI::Controls::RichEdit::EM_GETZOOM,&mut num as *mut _ as _,&mut den as *mut _ as _);
+        assert!(den>0 && num*100==den*75,"Home RichEdit zoom {num}/{den} at 75%");
+        drag_image(restored,home,-30,-9,false);
+        read_ui(|u|check(u,ImageSize::Width(212))).unwrap();
+        size_menu(restored,home,12,24,b'f');
+        read_ui(|u|check(u,ImageSize::Full)).unwrap();
+        with_ui(|u|{core::set(u,"scale","100");shell::position(u);u.navigate("notes");});
+        let mut area=RECT::default();
+        SendMessageW(edit,0xb2,0,&mut area as *mut _ as _);
+        size_menu(restored,edit,12,32,b'w');
+        let fitted=(area.right-area.left-1) as u32;
+        assert_eq!(dimensions(edit).0,fitted as i32);
+        read_ui(|u|check(u,ImageSize::Width(fitted))).unwrap();
+        size_menu(restored,edit,12,32,b'v');
+        with_ui(|u|u.navigate("home"));
+        read_ui(|u|check(u,ImageSize::Preview)).unwrap();
+        close_app(restored);
+    });
+    fs::remove_dir_all(profile).unwrap();
+}
+
+pub(super) fn with_workflow_window(test:impl FnOnce(&Path,HWND)){
+    workspace::with_private_test_desktop(||unsafe{
+        let dir=env::temp_dir().join(format!("Buddy-workflows-{}-{}",std::process::id(),core::now()));
+        storage::save(&dir,&storage::Records::new()).unwrap();
+        let hwnd=create_app(&dir,true,&[]);
+        test(&dir,hwnd);
+        close_app(hwnd);
+        fs::remove_dir_all(dir).unwrap();
+    });
+}
+
+#[test]
+#[ignore="uses an isolated window station and encrypted test profile"]
+fn reminders_queue_across_restart_and_snooze(){
+    workspace::with_private_test_desktop(||unsafe{
+        let dir=env::temp_dir().join(format!("Buddy-reminder-{}-{}",std::process::id(),core::now()));
+        let row=|id:&str,time:&str|vec![id.into(),format!("Reminder {id}"),"".into(),"0".into(),"1".into(),time.into(),"1".into()];
+        let mut records=storage::Records::new();
+        records.insert("notes".into(),vec![row("later","2"),row("first","1")]);
+        storage::save(&dir,&records).unwrap();
+        let hwnd=create_app(&dir,true,&[]);
+        with_ui(|ui|{
+            core::tick(ui);core::tick(ui);
+            assert_eq!(ui.due_note.as_deref(),Some("first"));
+        });
+        close_app(hwnd);
+        let hwnd=create_app(&dir,true,&[]);
+        with_ui(|ui|{
+            core::tick(ui);assert_eq!(ui.due_note.as_deref(),Some("first"));
+            core::acknowledge_reminder(ui,true).unwrap();
+            core::tick(ui);assert_eq!(ui.due_note.as_deref(),Some("later"));
+            core::acknowledge_reminder(ui,false).unwrap();
+            core::tick(ui);assert!(ui.due_note.is_none());
+        });
+        let disk=storage::load(&dir).unwrap();
+        assert!(disk["notes"][0][5].is_empty());
+        assert!(disk["notes"][1][5].parse::<u64>().unwrap()>core::now());
+        close_app(hwnd);fs::remove_dir_all(dir).unwrap();
+    });
+}
+
+#[test]
+#[ignore="uses native editor and timer controls on a private desktop"]
+fn rewrite_draft_and_skipped_focus_survive_navigation(){
+    with_workflow_window(|_,hwnd|unsafe{
+        with_ui(|ui|{
+            core::set(ui,"pomSessions","3");
+            ui.navigate("widgets");
+        });
+        let skip=GetDlgItem(GetDlgItem(hwnd,1900),1911);
+        assert!(!skip.is_null());
+        SendMessageW(skip,BM_CLICK,0,0);
+        with_ui(|ui|{
+            assert_eq!(core::setting(ui,"pomSessions","0"),"3");
+            assert_eq!(core::setting(ui,"phase","Focus"),"Short break");
+            core::timer_action(ui,"pom-skip").unwrap();
+            core::set(ui,"pomEnd","1");core::tick(ui);
+            assert_eq!(core::setting(ui,"pomSessions","0"),"4");
+            assert_eq!(core::setting(ui,"phase","Focus"),"Long break");
+            ui.navigate("rewrite");
+        });
+        let source=GetDlgItem(hwnd,3305);let result=GetDlgItem(hwnd,3306);let instruction=GetDlgItem(hwnd,3307);
+        SetWindowTextW(source,wide("A manually typed draft").as_ptr());
+        SetWindowTextW(instruction,wide("Keep all dates").as_ptr());
+        with_ui(|ui|{
+            ui.editor_rewrite_result("Earlier result");
+            ui.navigate("home");ui.navigate("clipboard");ui.navigate("rewrite");
+            assert_eq!(ui.detail(),"A manually typed draft");
+            assert_eq!(ui.input(),"Keep all dates");
+        });
+        assert_eq!(ui::window_text(source,100),"A manually typed draft");
+        assert_eq!(ui::window_text(result,100),"Earlier result");
+    });
 }

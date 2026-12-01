@@ -447,7 +447,7 @@ impl Ui{
             }else if let Some((action,_,_))=actions.get(part-1){action}else{return true};
             let action=if action=="menu"{
                 let options:Vec<(&str,&str)>=match card.section{
-                    "files"=>vec![("open","Open"),("copyitem","Copy item"),("copypath","Copy path"),("reveal","Show in folder"),("preview","Preview"),if card.stored{("trash","Delete saved copy")}else{("remove","Remove from shelf")}],
+                    "files"=>vec![("open","Open"),("copyitem","Copy item"),("copypath","Copy path"),("reveal","Show in folder"),("preview","Preview"),if card.stored&&!card.available{("remove","Remove missing entry")}else if card.stored{("trash","Delete saved copy")}else{("remove","Remove from shelf")}],
                     "quick"=>vec![("open","Open pin"),("remove","Remove pin")],
                     "downloads"=>vec![("open","Open download"),("reveal","Show in folder"),("copypath","Copy path"),("preview","Preview"),("remove","Remove from history")],
                     _=>{let mut v=vec![("copy","Copy"),("widget","Show on widget"),("unwidget","Hide widget"),("pin","Pin / unpin")];

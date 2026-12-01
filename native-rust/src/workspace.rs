@@ -56,11 +56,15 @@ pub fn image_png(ui:&Ui,id:&str)->Result<Vec<u8>,String>{
     let data=crate::storage::read_protected(&image_path(ui,id)?,MAX_IMAGE)?;
     if format!("{:x}",Sha256::digest(&data))!=id{return Err("Saved image validation failed.".into());}Ok(data)
 }
-pub fn widget_thumbnail(ui:&Ui,id:&str,max_w:u32,max_h:u32)->Result<image::RgbaImage,String>{
+pub(crate) fn original_image(ui:&Ui,id:&str)->Result<image::RgbaImage,String>{
     let mut bitmap=Bitmap::from_png(&image_png(ui,id)?)?;
     for p in bitmap.pixels.chunks_exact_mut(4){p.swap(0,2);}
     let w=bitmap.width as u32;let h=bitmap.height as u32;
-    let image=image::RgbaImage::from_raw(w,h,bitmap.pixels).ok_or("Invalid image pixels.")?;
+    image::RgbaImage::from_raw(w,h,bitmap.pixels).ok_or_else(||"Invalid image pixels.".into())
+}
+pub fn widget_thumbnail(ui:&Ui,id:&str,max_w:u32,max_h:u32)->Result<image::RgbaImage,String>{
+    let image=original_image(ui,id)?;
+    let (w,h)=image.dimensions();
     let scale=(f64::from(max_w.max(1))/f64::from(w)).min(f64::from(max_h.max(1))/f64::from(h)).min(1.);
     if scale>=1.{return Ok(image);}
     Ok(image::imageops::thumbnail(&image,(f64::from(w)*scale).round().max(1.)as u32,(f64::from(h)*scale).round().max(1.)as u32))
@@ -170,6 +174,29 @@ pub fn widget_action(ui:&mut Ui,key:&str)->Result<String,String>{
 pub fn widget_text(ui:&Ui)->String{
     ui.records.get("clipboard_widget").and_then(|v|v.first()).map(|r|if get(r,0)=="image"{"Clipboard image".into()}else{shortened(get(r,1),48)}).unwrap_or_default()
 }
+// Reserve one of the unpinned slots for the selection. Older profiles may
+// still have its complete snapshot even after history evicted the row.
+pub(crate) fn retain_clipboard(records:&mut crate::storage::Records){
+    let widget=records.get("clipboard_widget").and_then(|rows|rows.first()).filter(|r|
+        matches!(get(r,0),"text"|"link"|"image") && !get(r,1).is_empty()).cloned();
+    if widget.is_none() && !records.contains_key("clipboard"){return}
+    let rows=records.entry("clipboard".into()).or_default();
+    let selected=|r:&[String]|widget.as_ref().is_some_and(|w|get(r,0)==get(w,0)&&get(r,1)==get(w,1));
+    let mut available=1000;
+    if let Some(w)=&widget{
+        let pinned=if let Some(existing)=rows.iter().find(|r|selected(r)){
+            get(existing,3)=="1"
+        }else{
+            rows.push(w.clone());get(w,3)=="1"
+        };
+        if !pinned{available-=1;}
+    }
+    rows.retain(|row|{
+        if get(row,3)=="1"||selected(row){return true}
+        if available==0{return false}
+        available-=1;true
+    });
+}
 fn remember(ui:&mut Ui,clip:Clip)->Result<bool,String>{
     let (kind,value,w,h)=match clip {
         Clip::Text(s)=>{let kind=if files::valid_url(&s){"link"}else{"text"};(kind,s,String::new(),String::new())},
@@ -180,12 +207,26 @@ fn remember(ui:&mut Ui,clip:Clip)->Result<bool,String>{
     if rows.first().is_some_and(|r|get(r,0)==kind&&get(r,1)==value){return Ok(false);}
     let pin=rows.iter().position(|r|get(r,0)==kind&&get(r,1)==value).map(|i|get(&rows.remove(i),3).to_owned()).unwrap_or_else(||"0".into());
     rows.insert(0,vec![kind.into(),value,now().to_string(),pin,w,h]);
-    let mut unpinned=0;rows.retain(|r|if get(r,3)=="1"{true}else{unpinned+=1;unpinned<=1000});
+    retain_clipboard(&mut ui.records);
     if let Err(e)=ui.save(){ui.records.insert("clipboard".into(),before);return Err(e);}
     sweep(ui);Ok(true)
 }
 fn downloads_cleared_at(ui:&Ui)->u128{
     ui.records.get("downloads_cleared_at").and_then(|v|v.first()?.first()?.parse().ok()).unwrap_or(0)
+}
+fn refresh_downloads(ui:&mut Ui,scanner:&mut files::Downloads,dir:&Path)->Result<bool,String>{
+    let cutoff=downloads_cleared_at(ui);
+    let mut dismissed=ui.records.get("downloads_dismissed").cloned().unwrap_or_default();
+    let rows=ui.records.entry("downloads".into()).or_default();
+    let previous=rows.clone();
+    if !scanner.refresh(dir,rows,cutoff,&mut dismissed){return Ok(false)}
+    let old=ui.records.insert("downloads_dismissed".into(),dismissed);
+    if let Err(e)=ui.save(){
+        ui.records.insert("downloads".into(),previous);
+        if let Some(old)=old{ui.records.insert("downloads_dismissed".into(),old);}else{ui.records.remove("downloads_dismissed");}
+        *scanner=files::Downloads::default();return Err(e)
+    }
+    Ok(true)
 }
 pub fn tick(ui:&mut Ui){
     if ui.isolated||ui.paused||ui.read_error.is_some(){return;}
@@ -217,11 +258,9 @@ pub fn tick(ui:&mut Ui){
         }
     });
     if due {
-        let cleared_at=downloads_cleared_at(ui);
-        let prev=ui.records.get("downloads").cloned().unwrap_or_default();
         let changed=TRACK.with(|t|{let mut t=t.borrow_mut();if t.dir.is_none(){t.dir=platform::downloads();}if t.watch.is_none(){t.watch=t.dir.as_deref().and_then(platform::FolderChanges::watch);}t.dl_at=stamp;
-            t.dir.clone().is_some_and(|d|t.downloads.refresh(&d,ui.records.entry("downloads".into()).or_default(),cleared_at))});
-        if changed{if let Err(e)=ui.save(){ui.records.insert("downloads".into(),prev);ui.status(&e);}else if ui.page=="downloads"{render(ui,"downloads");}}
+            t.dir.clone().map_or(Ok(false),|d|refresh_downloads(ui,&mut t.downloads,&d))});
+        match changed{Ok(true) if ui.page=="downloads"=>{render(ui,"downloads");},Err(e)=>ui.status(&e),_=>{}}
     }
 }
 pub fn actions(page:&str)->Vec<(&'static str,&'static str)>{
@@ -320,7 +359,7 @@ fn run_action(ui:&mut Ui,page:&str,action:&str,card:Option<usize>,visible_page:&
         }
         "select"=>{let (_,r)=current(ui)?;detail(ui,page,&r);return Ok(String::new());}
         "search"=>{let query=ui.input().trim().to_lowercase();TRACK.with(|t|{t.borrow_mut().query.insert(page.into(),query);});"Search applied.".into()}
-        "refresh"=>{TRACK.with(|t|{let mut t=t.borrow_mut();t.query.remove(page);if page=="clipboard"{t.type_filter=None;}});if page=="downloads"&&!ui.isolated{let cleared_at=downloads_cleared_at(ui);let before=ui.records.get("downloads").cloned().unwrap_or_default();let changed=TRACK.with(|t|platform::downloads().is_some_and(|d|t.borrow_mut().downloads.refresh(&d,ui.records.entry("downloads".into()).or_default(),cleared_at)));if changed{if let Err(e)=ui.save(){ui.records.insert("downloads".into(),before);return Err(e);}}}"Updated.".into()}
+        "refresh"=>{TRACK.with(|t|{let mut t=t.borrow_mut();t.query.remove(page);if page=="clipboard"{t.type_filter=None;}});if page=="downloads"&&!ui.isolated{if let Some(dir)=platform::downloads(){TRACK.with(|t|refresh_downloads(ui,&mut t.borrow_mut().downloads,&dir))?;}}"Updated.".into()}
         "pick"|"folder"|"copyfile"|"copyfolder"|"addpath" if page=="files"=>{
             let paths=match action{"folder"|"copyfolder"=>platform::choose_folder(hwnd).into_iter().collect(),"addpath"=>vec![PathBuf::from(ui.input().trim())],_=>platform::choose_files(hwnd,false,false)?};files::add(ui,paths,action.starts_with("copy"))?}
         "store" if page=="files"=>{let p=files::location(ui);fs::create_dir_all(&p).map_err(|e|e.to_string())?;platform::open(hwnd,p.as_os_str())?;"Opened saved files.".into()}
@@ -335,7 +374,13 @@ fn run_action(ui:&mut Ui,page:&str,action:&str,card:Option<usize>,visible_page:&
             if ui.records.get("quick").is_some_and(|r|r.len()>=16){return Err("Quick Access holds 16 pins.".into());}
             let supplied=ui.detail();let label=if action=="app"{Path::new(&target).file_stem().unwrap_or_default().to_string_lossy().into_owned()}else if supplied.trim().is_empty(){target.clone()}else{supplied.trim().chars().take(120).collect()};
             persist_rows(ui,"quick",|r|r.push(vec![target,label,if action=="addweb"{"web"}else{"app"}.into()]))?;"Pin added.".into()}
-        "remove"=>{let(i,row)=current(ui)?;if page=="files"&&get(&row,2)=="copy"{return Err("Use Delete saved copy to remove this managed item.".into());}persist_rows(ui,key(page),|r|{r.remove(i);})?;if page=="clipboard"{sweep(ui);}"Removed.".into()}
+        "remove"=>{let(i,row)=current(ui)?;if page=="files"&&get(&row,2)=="copy"&&!files::missing_copy(&row){return Err("Use Delete saved copy to remove this managed item.".into());}if page=="downloads" && row.len()>=5{
+                let markers=ui.records.entry("downloads_dismissed".into()).or_default();
+                markers.push(vec![row[0].clone(),row[3].clone(),row[4].clone()]);
+                if let Err(e)=persist_rows(ui,"downloads",|rows|{rows.remove(i);}){
+                    ui.records.get_mut("downloads_dismissed").unwrap().pop();return Err(e)
+                }
+            }else{persist_rows(ui,key(page),|rows|{rows.remove(i);})?;}if page=="clipboard"{sweep(ui);}"Removed.".into()}
         "trash" if page=="files"=>{let(i,r)=current(ui)?;files::trash(ui,i,&r)?}
         "open"|"reveal" if matches!(page,"quick"|"downloads"|"files")=>{let(_,r)=current(ui)?;files::open_selected(ui,page,&r,action=="reveal")?}
         "copypath"|"copyitem"|"preview"=>{let(_,r)=current(ui)?;let p=Path::new(get(&r,0));match action{"copypath"=>platform::copy_text(hwnd,get(&r,0))?,"copyitem"=>platform::copy_path_item(hwnd,p)?,_=>{
@@ -386,4 +431,55 @@ pub fn drop_files(ui:&mut Ui,paths:Vec<PathBuf>)->Result<String,String>{
 #[cfg(test)]
 pub(crate) fn with_private_test_desktop(test:impl FnOnce()){
     platform::isolation_test::with_private_desktop(test)
+}
+
+#[cfg(test)]
+mod history_tests{
+    use super::*;
+    #[test]
+    #[ignore="uses an isolated clipboard, file shelf and Downloads directory"]
+    fn shelf_download_and_clipboard_history_recover(){
+        crate::island_capture_test::with_workflow_window(|dir,_|{
+            let source=dir.join("original.txt");
+            fs::write(&source,"kept").unwrap();
+            crate::with_ui(|ui|{
+                files::add(ui,vec![source.clone()],true).unwrap();ui.navigate("files");
+                assert!(card_action(ui,"files",Some(0),"remove").is_err());
+                let saved=PathBuf::from(&ui.records["files"][0][0]);
+                let moved=saved.with_file_name("renamed.txt");
+                fs::rename(&saved,&moved).unwrap();
+                card_action(ui,"files",Some(0),"remove").unwrap();
+                assert!(ui.records["files"].is_empty());
+                assert_eq!(fs::read(&moved).unwrap(),b"kept");
+                assert_eq!(fs::read(&source).unwrap(),b"kept");
+
+                let downloads=dir.join("Downloads");fs::create_dir(&downloads).unwrap();
+                let download=downloads.join("report.txt");fs::write(&download,"old").unwrap();
+                refresh_downloads(ui,&mut files::Downloads::default(),&downloads).unwrap();
+                ui.navigate("downloads");card_action(ui,"downloads",Some(0),"remove").unwrap();
+                ui.records=crate::storage::load(dir).unwrap();
+                refresh_downloads(ui,&mut files::Downloads::default(),&downloads).unwrap();
+                assert!(ui.records.get("downloads").is_none_or(Vec::is_empty));
+                assert_eq!(fs::read(&download).unwrap(),b"old");
+                fs::write(&download,"replacement").unwrap();
+                refresh_downloads(ui,&mut files::Downloads::default(),&downloads).unwrap();
+                assert_eq!(ui.records["downloads"][0][1],"report.txt");
+                assert!(ui.records["downloads_dismissed"].is_empty());
+
+                let rows=(0..1000).map(|n|vec!["text".into(),format!("Item {n}"),"1".into(),"0".into(),String::new(),String::new()]).collect();
+                ui.records.insert("clipboard".into(),rows);ui.navigate("clipboard");
+                card_action(ui,"clipboard",Some(999),"widget").unwrap();
+                remember(ui,Clip::Text("New capture".into())).unwrap();
+                assert_eq!(ui.records["clipboard"].len(),1000);
+                assert_eq!(widget_row(ui).unwrap().1[1],"Item 999");
+                copy_widget(ui).unwrap();
+                assert!(matches!(platform::read_clip(ui.hwnd.0,false),Ok(Some(Clip::Text(s))) if s=="Item 999"));
+                // Reopen a profile saved by a version that already evicted the widget.
+                let idx=widget_row(ui).unwrap().0;
+                ui.records.get_mut("clipboard").unwrap().remove(idx);ui.save().unwrap();
+                let mut loaded=crate::storage::load(dir).unwrap();retain_clipboard(&mut loaded);ui.records=loaded;
+                widget_action(ui,"pin").unwrap();assert_eq!(widget_row(ui).unwrap().1[3],"1");
+            });
+        });
+    }
 }

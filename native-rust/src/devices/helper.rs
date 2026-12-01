@@ -55,6 +55,53 @@ impl Producer{
     }
 }
 impl Drop for Producer{fn drop(&mut self){if self.alive(){let _=self.child.kill();}let _=self.child.wait();}}
+// A live camera has one ordered command/reply stream. The worker owns both
+// ends so a background status poll cannot consume a foreground command's reply.
+type CameraResult = Result<Value, String>;
+enum Request {
+    Command(String, std::sync::mpsc::Sender<CameraResult>),
+    Close(bool),
+}
+
+pub struct CameraSession {
+    requests: std::sync::mpsc::Sender<Request>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl CameraSession {
+    pub fn new(mut producer: Producer) -> Self {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        let (requests, inbox) = channel();
+        let thread = thread::spawn(move || loop {
+            match inbox.recv_timeout(Duration::from_millis(250)) {
+                Ok(Request::Command(command, reply)) => {
+                    let result = producer.send(&command);
+                    let failed = result.is_err();
+                    let _ = reply.send(result);
+                    if failed { break; }
+                }
+                Ok(Request::Close(detach)) => { producer.close(detach); break; }
+                Err(RecvTimeoutError::Timeout) if producer.alive() => continue,
+                Err(_) => break,
+            }
+        });
+        Self { requests, thread }
+    }
+    pub fn request(&self, command: &str) -> Result<Receiver<CameraResult>, String> {
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.requests.send(Request::Command(command.into(), reply)).map_err(|_| "Camera stopped.")?;
+        Ok(rx)
+    }
+    pub fn send(&self, command: &str) -> CameraResult {
+        self.request(command)?.recv().map_err(|_| "Camera stopped.")?
+    }
+    pub fn alive(&self) -> bool { !self.thread.is_finished() }
+    pub fn close(self, detach: bool) {
+        let _ = self.requests.send(Request::Close(detach));
+        let _ = self.thread.join();
+    }
+}
+
 pub fn query(path:&Path,args:&[impl AsRef<OsStr>],secs:u64)->Result<Value,String>{
     let mut h=Producer::start(path,args)?;let r=h.read(secs);
     h.stdin.take();for _ in 0..25{if !h.alive(){break;}thread::sleep(Duration::from_millis(20));}r.and_then(accepted)

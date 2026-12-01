@@ -306,31 +306,39 @@ unsafe fn paint_to(hwnd:HWND,dc:HDC,children:bool){
     let mask=CreateRectRgn(0,0,0,0);
     if !mask.is_null(){if GetWindowRgn(hwnd,mask)>0{ExtSelectClipRgn(dc,mask,RGN_AND);}DeleteObject(mask);}
     let frame=island::frame();
+    // Present background, borders and text together. The destination DC keeps
+    // its shaped region and child exclusions, including the native edit caret.
+    let mut client=RECT::default();GetClientRect(hwnd,&mut client);
+    let buffer=FADE.with(|f|f.borrow_mut().frame_buffer.take())
+        .filter(|b|b.width==client.right && b.height==client.bottom)
+        .or_else(||WorkspaceBitmap::allocate(dc,client.right,client.bottom,""));
+    let target=buffer.as_ref().map_or(dc,|b|b.dc);
+    let mut dirty=RECT::default();
+    GetClipBox(dc,&mut dirty);
+    let state=SaveDC(target);
+    IntersectClipRect(target,dirty.left,dirty.top,dirty.right,dirty.bottom);
     if frame.animating || workspace_masked() {
-        // Paint the surface and translucent workspace together. Painting them
-        // separately to the window briefly exposes the empty background.
-        let mut client=RECT::default();GetClientRect(hwnd,&mut client);
-        let buffer=FADE.with(|f|f.borrow_mut().frame_buffer.take())
-            .filter(|b|b.width==client.right && b.height==client.bottom)
-            .or_else(||WorkspaceBitmap::allocate(dc,client.right,client.bottom,""));
-        let target=buffer.as_ref().map_or(dc,|b|b.dc);
         read_ui(|u|u.paint_surface(target));
         composite_workspace(hwnd,target,&frame);
         if children{print_children(hwnd,target,Some(false));}
-        if let Some(buffer)=buffer{
-            let b=frame.body;
-            BitBlt(dc,b.left,b.top,b.right-b.left,b.bottom-b.top,target,b.left,b.top,SRCCOPY);
-            FADE.with(|f|f.borrow_mut().frame_buffer=Some(buffer));
-        }
     }else{
-        read_ui(|u|u.paint(dc));
-        if children{print_children(hwnd,dc,None);}
+        read_ui(|u|u.paint(target));
+        if children{print_children(hwnd,target,None);}
+    }
+    RestoreDC(target,state);
+    if let Some(buffer)=buffer{
+        let mut copy=RECT::default();
+        if IntersectRect(&mut copy,&frame.body,&dirty)!=0{
+            BitBlt(dc,copy.left,copy.top,copy.right-copy.left,copy.bottom-copy.top,target,copy.left,copy.top,SRCCOPY);
+        }
+        FADE.with(|f|f.borrow_mut().frame_buffer=Some(buffer));
     }
     RestoreDC(dc,saved);
 }
 unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isize{
     match msg{
         WM_NOTIFY if wp==inline_images::NOTE_EDITOR as usize=>inline_images::link_notification(hwnd,lp),
+        WM_NOTIFY if matches!(wp as u16,ui::slider::SCALE_ID|ui::slider::SEEK_ID)=>ui::slider::draw_ticks(hwnd,lp),
         shell::OPEN_WIDGET_NOTE=>{with_ui(side_widgets::finish_widget_open);0},
         side_widgets::MESSAGE=>{with_ui(|u|side_widgets::command(u,wp));0},
         shell::NEXT_MOTION_FRAME=>{
@@ -338,8 +346,11 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
             0
         },
         shell::COMMIT_PAGE=>{with_ui(shell::finish_navigation);0},
+        ui::CAMERA_OPTIONS_READY=>{with_ui(|u|u.finish_input_picker());0},
         devices::OCR_DONE=>{with_ui(devices::finish_scan);0},
-        WM_HSCROLL=>{with_ui(|u|u.home_seek_scroll(lp as _,wp as u16));0},
+        WM_HSCROLL=>{with_ui(|u|{
+            if !u.scale_scroll(lp as _,wp as u16){u.home_seek_scroll(lp as _,wp as u16);}
+        });0},
         WM_COMMAND=>{with_ui(|u|match (wp&0xffff) as u16{
             188=>shell::step_height(u,-20),189=>shell::step_height(u,20),id=>u.command(id,(wp>>16) as u16)
         });0},
@@ -347,7 +358,7 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
             with_ui(|u|match wp {
                 shell::MOTION_TIMER=>shell::animate(u),
                 1=>{shell::visibility(u,true);if !u.paused && !u.locked{
-                    core::tick(u);devices::finish_scan(u);activity::tick(u);
+                    core::tick(u);u.finish_input_picker();devices::finish_scan(u);activity::tick(u);
                     if !u.isolated{workspace::tick(u);}
                     shell::model_tick(u);
                 }},

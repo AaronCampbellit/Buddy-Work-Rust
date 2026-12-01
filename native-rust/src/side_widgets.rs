@@ -745,7 +745,7 @@ unsafe extern "system" fn procedure(h:HWND,msg:u32,wp:usize,lp:isize)->isize{
         WM_COMMAND=>{
             let mut id=(wp&65535)as u16;
             if id==inline_images::NOTE_EDITOR{id=BODY;}
-            if let Some(action)=inline_images::control_action(id){id=match action{"attach"=>406,"image"=>407,"detach"=>410,_=>id};}
+            if let Some(action)=inline_images::control_action(id){id=match action{"attach"=>406,"image"=>407,"detach"=>410,"image-size"=>411,_=>id};}
             let notification=(wp>>16)as u16;
             if matches!(id,TITLE|BODY){
                 if notification==EN_CHANGE as u16{read_editor(h,true);}
@@ -938,13 +938,13 @@ fn note_action(ui:&mut Ui,mut id:u16)->Result<String,String>{
             return Ok(String::new());
         }
         408=>{shell::copy_text(ui,&format!("{}\r\n\r\n{}",r[1],r[2]))?;return Ok("Note copied.".into());}
-        406|410=>{
+        406|410|411=>{
             let image=if id==406{Some(workspace::attach_clipboard_image(ui)?)}else{None};
             let card=STRIP.with(|s|{
                 let strip=s.try_borrow_mut().map_err(|_|"Note editor is busy.")?;
                 let card=strip.as_ref().and_then(|s|s.cards.iter().find(|c|c.kind==Kind::Note)).ok_or("Open the note card.")?;
                 let edit=card.rich.as_ref().ok_or("Note editor unavailable.")?;
-                if let Some(image)=image{edit.paste_image(ui,&image)?;}else{
+                if let Some(image)=image{edit.paste_image(ui,&image)?;}else if id==411{edit.resize_image(ui)?;}else{
                     let (index,_)=edit.selected_image().ok_or("Select an image in the note.")?;edit.remove_at(index)?;
                 }
                 Ok::<_,String>(card.handle)
@@ -1039,7 +1039,7 @@ fn action(ui:&mut Ui,event:Event)->Result<String,String>{
         112|113=>{open(ui,if event.id==112{"studio"}else{"camera"});Ok(String::new())}
         201|301=>{open(ui,"widgets");Ok(String::new())}
         202..=207|302..=304=>{let key=match event.id{202=>"pom",203=>"pom-skip",204=>"pom-reset",205=>"focus",206=>"short",207=>"long",302=>"watch",303=>"lap",_=>"reset"};core::timer_action(ui,key)}
-        401..=410|413=>note_action(ui,event.id),
+        401..=411|413=>note_action(ui,event.id),
         501=>{shell::expand_from_side(ui);workspace::open_widget(ui)?;Ok(String::new())}
         502..=507|509=>{
             let item=clip_row(ui).ok_or("The clipboard widget is gone.")?;

@@ -80,7 +80,7 @@ pub fn install_button(hwnd:HWND){unsafe{SetWindowSubclass(hwnd,Some(button_proc)
 // The artwork is an alpha atlas of the same Lucide strokes used by Buddy's React renderer.
 // Downsample the coverage in the current theme colors at the effective monitor DPI.
 #[repr(usize)]
-#[derive(Copy,Clone)]
+#[derive(Copy,Clone,PartialEq)]
 pub enum Icon{Home,Quick,Clipboard,Note,Bell,Widgets,Devices,Settings,Up,Down,Plus,Search,Pencil,Clock,More,Timer,Music,External,Pin,Save,Trash,Close,Calendar,BellOff,PanelTop,Palette,BellRing,Folder,Mic,Volume,Camera,Video,Check,Previous,Next,Pause,Play,Sliders,Refresh,RotateCcw,Flag,Notebook}
 fn atlas()->&'static image::GrayImage {
     static IMAGE:OnceLock<image::GrayImage>=OnceLock::new();

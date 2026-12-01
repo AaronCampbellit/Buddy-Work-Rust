@@ -141,7 +141,7 @@ pub fn position(ui:&mut Ui){
     let monitor=unsafe{MonitorFromPoint(center,MONITOR_DEFAULTTONEAREST)};
     let (mut x_dpi,mut y_dpi)=(96u32,96u32);
     if unsafe{GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&mut x_dpi,&mut y_dpi)}<0{x_dpi=dpi(ui.hwnd.0)}
-    ui.zoom=core::setting(ui,"scale","100").parse::<i32>().unwrap_or(100).clamp(75,175);
+    ui.zoom=crate::ui::slider::interface_scale(ui);
     let placement=match core::setting(ui,"position","top-center"){
         "top-left"=>island::Placement::Left,"top-right"=>island::Placement::Right,_=>island::Placement::Center
     };

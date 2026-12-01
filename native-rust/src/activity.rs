@@ -11,10 +11,10 @@ mod cli;
 mod update;
 
 type Outcome = Result<View, String>;
-#[derive(Default, Clone, Copy)]
-pub(crate) struct Transport {pub previous:bool,pub pause:bool,pub next:bool,pub seek:bool}
+#[derive(Default, Clone, Copy, PartialEq)]
+pub(crate) struct Transport {pub previous:bool,pub play:bool,pub pause:bool,pub next:bool,pub seek:bool}
 #[derive(Default, Clone)]
-struct View { rows: Vec<String>, detail: String, status: String, url: Option<String>, media_playing: bool, transport:Transport, position:i64, duration:i64, privacy: Option<String>, notifications: Option<Vec<(String,String)>> }
+struct View { rows: Vec<String>, detail: String, status: String, url: Option<String>, media_playing: Option<bool>, transport:Transport, position:i64, duration:i64, privacy: Option<String>, notifications: Option<Vec<(String,String)>> }
 impl View {
     fn status(value: &str) -> Self { Self { status: value.to_owned(), ..Self::default() } }
 }
@@ -22,6 +22,7 @@ impl View {
 struct Activity {
     cache: BTreeMap<String, View>,
     busy: BTreeSet<&'static str>,
+    pending_media: VecDeque<(String,i64)>,
     done: VecDeque<(&'static str, Outcome)>,
     notification_ids: Option<BTreeSet<String>>,
     cleared_notifications:BTreeSet<String>,
@@ -64,11 +65,12 @@ fn media(command: &str, seconds: i64) -> windows::core::Result<View> {
     if let Some(request) = request { if !request.join()? { return Ok(View::status("The media app declined this control.")); } }
     let item = session.TryGetMediaPropertiesAsync()?.join()?;
     let timeline = session.GetTimelineProperties()?;
-    let playback=session.GetPlaybackInfo()?;let playing=playback.PlaybackStatus()?==Playback::Playing;
+    let playback=session.GetPlaybackInfo()?;let status=playback.PlaybackStatus()?;
+    let playing=match status { Playback::Playing=>Some(true), Playback::Paused=>Some(false), _=>None };
     let controls=playback.Controls()?;
-    let transport=Transport{previous:controls.IsPreviousEnabled()?,pause:controls.IsPauseEnabled()?,next:controls.IsNextEnabled()?,seek:controls.IsPlaybackPositionEnabled()?};
+    let transport=Transport{previous:controls.IsPreviousEnabled()?,play:controls.IsPlayEnabled()?,pause:controls.IsPauseEnabled()?,next:controls.IsNextEnabled()?,seek:controls.IsPlaybackPositionEnabled()?};
     let rows = vec![item.Title()?.to_string(), item.Artist()?.to_string(), item.AlbumTitle()?.to_string(),
-        format!("{} · {} / {} seconds", if playing {"Playing"} else {"Paused"}, timeline.Position()?.Duration / 10_000_000, timeline.EndTime()?.Duration / 10_000_000)];
+        format!("{} · {} / {} seconds", match playing {Some(true)=>"Playing",Some(false)=>"Paused",None=>"Inactive"}, timeline.Position()?.Duration / 10_000_000, timeline.EndTime()?.Duration / 10_000_000)];
     Ok(View {rows, transport, media_playing: playing, position:timeline.Position()?.Duration/10_000_000, duration:timeline.EndTime()?.Duration/10_000_000, status: session.SourceAppUserModelId()?.to_string(), ..Default::default()})
 }
 fn notifications(privacy: &str) -> windows::core::Result<View> {
@@ -138,13 +140,26 @@ pub(crate) fn open(target: &str) -> Result<String,String> {
     let result = unsafe { ShellExecuteW(None,w!("open"),&HSTRING::from(target),None,None,SW_SHOWNORMAL) };
     if result.0 as isize <= 32 {Err("Windows could not open the target.".into())} else {Ok("Opened.".into())}
 }
+pub(crate) fn media_command(name:&str,seconds:i64)->Result<String,String>{
+    {
+        let mut s=state();
+        if name!="refresh" && s.busy.contains("media"){
+            if name=="seek" && s.pending_media.back().is_some_and(|(last,_)|last=="seek"){
+                s.pending_media.pop_back();
+            }
+            s.pending_media.push_back((name.into(),seconds));
+            return Ok("Media control queued.".into());
+        }
+    }
+    let command=name.to_owned();
+    job("media",move || media(&command,seconds).map_err(werr))
+}
 pub fn action(ui: &mut Ui, page: &str, name: &str) -> Result<String,String> {
     if name == "select" { return Ok(String::new()); }
     match page {
         "media" => {
-            let cmd=name.to_owned();
             let value = if name=="seek" { ui.input().trim().parse::<i64>().ok().filter(|n|(0..=604800).contains(n)).ok_or("Enter a time in seconds between 0 and 604800.")? } else {0};
-            job("media",move || media(&cmd,value).map_err(werr))
+            media_command(name,value)
         }
         "notifications" => match name {
             "settings" => open("ms-settings:notifications"),
@@ -157,7 +172,7 @@ pub fn action(ui: &mut Ui, page: &str, name: &str) -> Result<String,String> {
                     set(ui,"notificationPrivacy",mode)?;
                 }
                 { let mut s=state(); s.notification_ids=None; s.cache.remove("notifications"); }
-                ui.set_rows(&[]); Ok(render(ui,page))
+                crate::ui::refresh_notification_popup();ui.set_rows(&[]); Ok(render(ui,page))
             }
             "allow" => {
                 // Windows requires the permission request to originate on the UI thread.
@@ -205,11 +220,18 @@ pub fn action(ui: &mut Ui, page: &str, name: &str) -> Result<String,String> {
             }
             "open" => {let dir=ui.profile.join("diagnostics");fs::create_dir_all(&dir).map_err(|e|e.to_string())?;open(&dir.to_string_lossy())}
             "update" => job("diagnostics",update::check),
-            "download" => { let url=state().cache.get(page).and_then(|s|s.url.clone()).ok_or("Check for an available update first.")?;open(&url) }
+            "download" => { let url=update_feedback().1.ok_or("Check for an available update first.")?;open(&url) }
             _=>Ok(String::new())
         }
         _=>Ok(String::new())
     }
+}
+pub(crate) fn update_feedback() -> (String, Option<String>) {
+    let s = state();
+    if s.busy.contains("diagnostics") {
+        return ("Checking for updates…".into(), None);
+    }
+    s.cache.get("diagnostics").map(|view| (view.status.clone(), view.url.clone())).unwrap_or_default()
 }
 pub(crate) fn rewrite_busy()->bool{state().busy.contains("rewrite")}
 pub fn set_rewrite_draft(ui:&mut Ui,text:&str) {
@@ -275,18 +297,31 @@ pub fn tick(ui: &mut Ui) {
     };
     if poll && !ui.isolated {
         if matches!(ui.page,"media"|"home") && !state().busy.contains("media") {let _=job("media",|| media("refresh",0).map_err(werr));}
-        if (ui.page=="notifications" || setting(ui,"notificationPreview","on")=="on") && !state().busy.contains("notifications") {
+        if (ui.page=="notifications" || crate::ui::notification_popup_open() || setting(ui,"notificationPreview","on")=="on") && !state().busy.contains("notifications") {
             let hide=setting(ui,"notificationPrivacy","title");
             let _=job("notifications",move ||notifications(&hide).map_err(werr));
         }
     }
     while let Some((key,result))=completed.pop_front() {
+        let pending_media = {
+            let mut s = state();
+            s.busy.remove(key);
+            if key == "media" { s.pending_media.pop_front() } else { None }
+        };
+        if let Some((command,seconds)) = pending_media {
+            // Finish queued user controls before presenting the final playback state.
+            let _ = media_command(&command, seconds);
+            continue;
+        }
         let success=result.is_ok();
         let mut view=result.unwrap_or_else(|e|View::status(&e));
         let mut toast=None;
         let mut source_text=None;
+        let home_media=key=="media" && ui.page=="home" && ui.expanded;
+        let previous_media=if home_media{media_details()}else{None};
+        let mut view_changed=true;
         {
-            let mut s=state();s.busy.remove(key);
+            let mut s=state();
             if key=="rewrite" {
                 s.rewrite_cancel=None;
                 source_text=s.rewrite_source.take();
@@ -305,9 +340,14 @@ pub fn tick(ui: &mut Ui) {
                     }
                     let current=entries.iter().map(|(id,_)|id.clone()).collect::<BTreeSet<_>>();
                     s.cleared_notifications.retain(|id|current.contains(id));
-                    view.rows=entries.into_iter().filter(|(id,_)|!s.cleared_notifications.contains(id)).map(|(_,row)|row).collect();
+                    let visible:Vec<_>=entries.into_iter().filter(|(id,_)|!s.cleared_notifications.contains(id)).collect();
+                    view.rows=visible.iter().map(|(_,text)|text.clone()).collect();
+                    view.notifications=Some(visible);
                     s.notification_ids=Some(current);
                 } else {s.notification_ids=None;}
+            }
+            if key=="notifications" {
+                view_changed=s.cache.get(key).is_none_or(|old|old.notifications!=view.notifications || old.status!=view.status);
             }
             if key!="capture" {s.cache.insert(key.into(),view.clone());}
         }
@@ -316,11 +356,15 @@ pub fn tick(ui: &mut Ui) {
             state().compact=Some((t.clone(),Instant::now()+Duration::from_secs(seconds)));
             ui.status(&t);
         }}
-        if ui.page=="settings" && matches!(key,"capture"|"diagnostics"|"rewrite"|"notifications"){ui.status(&view.status);ui.layout();}
-        if ui.page=="notifications" && key=="notifications"{ui.layout();}
-        if ui.page=="home" && key=="media"{ui.layout();}
+        if ui.page=="settings" && matches!(key,"capture"|"diagnostics"|"rewrite"|"notifications"){ui.status(&view.status);if view_changed{ui.layout();}}
+        if ui.page=="notifications" && key=="notifications" && view_changed{ui.layout();}
+        if home_media {
+            let current=media_details();
+            if current.is_some()!=previous_media.is_some(){ui.layout();}
+            else if current!=previous_media{ui.refresh_home_media();}
+        }
         if ui.page==key || (ui.page=="diagnostics" && key=="capture") {
-            if (success || key=="notifications") && key!="capture" {
+            if (success || key=="notifications") && key!="capture" && view_changed {
                 ui.set_rows(&view.rows);
                 if !view.detail.is_empty() {
                     if source_text.as_ref().is_some_and(|initial| *initial!=ui.detail()){
@@ -331,23 +375,37 @@ pub fn tick(ui: &mut Ui) {
             ui.status(&view.status);if key=="rewrite"{ui.layout();}
         }
     }
+    crate::ui::refresh_notification_popup();
 }
 
 pub(crate) fn notification_permission()->&'static str{
     let s=state();let Some(v)=s.cache.get("notifications")else{return "unspecified"};
     if v.status.contains("is allowed"){"allowed"}else if v.status.contains("is denied"){"denied"}else{"unspecified"}
 }
-pub(crate) fn clear_notice_history(){let mut s=state();s.cleared_notifications=s.notification_ids.clone().unwrap_or_default();if let Some(v)=s.cache.get_mut("notifications"){v.rows.clear();}}
+pub(crate) fn clear_notice_history(ids:&[String]){
+    let mut s=state();
+    s.cleared_notifications.extend(ids.iter().cloned());
+    if let Some(view)=s.cache.get_mut("notifications"){
+        if let Some(entries)=&mut view.notifications{
+            entries.retain(|(id,_)|!ids.contains(id));
+            view.rows=entries.iter().map(|(_,text)|text.clone()).collect();
+        }
+    }
+}
+pub(crate) fn notice_entries()->Vec<(String,String)>{
+    state().cache.get("notifications").and_then(|v|v.notifications.clone()).unwrap_or_default()
+}
+pub(crate) fn has_media_session()->bool{state().cache.get("media").is_some_and(|v|v.media_playing.is_some())}
 pub(crate) fn notice_titles()->Vec<String>{state().cache.get("notifications").map(|v|v.rows.clone()).unwrap_or_default()}
-pub(crate) fn media_details()->Option<(String,String,i64,i64,Transport)>{
-    let s=state();let v=s.cache.get("media")?;if !v.media_playing{return None}
+pub(crate) fn media_details()->Option<(String,String,i64,i64,bool,Transport)>{
+    let s=state();let v=s.cache.get("media")?;let playing=v.media_playing?;
     let artist=[v.rows.get(1).map(String::as_str).unwrap_or(""),v.status.as_str()].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ");
-    Some((v.rows.first()?.clone(),artist,v.position,v.duration,v.transport))
+    Some((v.rows.first()?.clone(),artist,v.position,v.duration,playing,v.transport))
 }
 pub(crate) fn home_media()->Option<String> {
     let s=state();
     let view=s.cache.get("media")?;
-    if !view.media_playing {return None;}
+    if view.media_playing!=Some(true) {return None;}
     let label=view.rows.iter().take(2).filter(|v|!v.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" · ");
     (!label.is_empty()).then_some(label)
 }
@@ -368,12 +426,91 @@ mod tests {
         crate::workspace::with_private_test_desktop(||unsafe{
             let h=CreateWindowExW(0,crate::ui::wide("STATIC").as_ptr(),std::ptr::null(),WS_POPUP,0,0,840,300,std::ptr::null_mut(),std::ptr::null_mut(),std::ptr::null_mut(),std::ptr::null());
             let mut ui=Ui::new(windows::Win32::Foundation::HWND(h),std::env::temp_dir().join(format!("Buddy-media-{}",std::process::id())),true).unwrap();ui.expanded=true;
-            let mut session=View{rows:vec!["Test radio".into(),"Test artist".into()],duration:180,position:12,media_playing:true,..Default::default()};
-            for (capabilities,expected) in [(Transport{pause:true,..Default::default()},[false,true,false,false]),(Transport{previous:true,pause:false,next:true,seek:true},[true,false,true,true])]{
+            let mut session=View{rows:vec!["Test radio".into(),"Test artist".into()],duration:180,position:12,media_playing:Some(true),..Default::default()};
+            for (capabilities,expected) in [(Transport{pause:true,..Default::default()},[false,true,false,false]),(Transport{previous:true,pause:false,next:true,seek:true,..Default::default()},[true,false,true,true])]{
                 session.transport=capabilities;state().cache.insert("media".into(),session.clone());ui.navigate("home");
                 for (i,enabled) in expected.into_iter().enumerate(){let control=GetDlgItem(h,3520+i as i32);assert!(!control.is_null());assert_eq!(IsWindowEnabled(control)!=0,enabled);}
             }
+            // A repeated background poll must leave a thumb being dragged
+            // alone. A new playback position should still reach the control.
+            use windows_sys::Win32::UI::{Controls::{TB_ENDTRACK,TB_THUMBTRACK,TBM_GETNUMTICS,TBM_GETRANGEMAX,TBM_SETPOS},Input::KeyboardAndMouse::{VK_END,VK_LEFT}};
+            const TBM_GETPOS:u32=WM_USER;
+            let seek=GetDlgItem(h,3523);
+            assert_eq!(SendMessageW(seek,TBM_GETRANGEMAX,0,0),36);
+            assert!(SendMessageW(seek,TBM_GETNUMTICS,0,0)<=11);
+            SendMessageW(seek,TBM_SETPOS,1,8); // 40 seconds
+            state().done.push_back(("media",Ok(session.clone())));tick(&mut ui);
+            assert_eq!(SendMessageW(seek,TBM_GETPOS,0,0),8);
+            session.position=13;
+            state().done.push_back(("media",Ok(session.clone())));tick(&mut ui);
+            assert_eq!(SendMessageW(seek,TBM_GETPOS,0,0),3); // nearest stop to 13s is 15s
+            SendMessageW(seek,TBM_SETPOS,1,9);
+            ui.home_seek_scroll(seek,TB_THUMBTRACK as _);
+            session.position=16;
+            state().done.push_back(("media",Ok(session.clone())));tick(&mut ui);
+            assert_eq!(SendMessageW(seek,TBM_GETPOS,0,0),9);
+            assert_eq!(crate::ui::window_text(seek,64),"Media position, 0:45");
+            // Keep commands local while exercising the same release path as the real window.
+            state().busy.insert("media");
+            ui.home_seek_scroll(seek,TB_ENDTRACK as _);
+            assert_eq!(state().pending_media.back(),Some(&("seek".into(),45)));
+            SendMessageW(seek,TBM_SETPOS,1,10);
+            ui.home_seek_scroll(seek,TB_ENDTRACK as _);
+            assert_eq!(state().pending_media.pop_front(),Some(("seek".into(),50)));
+            state().busy.remove("media");
+            for (duration,last) in [(183,37),(7,7),(604800,120960)]{
+                session.duration=duration;
+                state().done.push_back(("media",Ok(session.clone())));tick(&mut ui);
+                assert_eq!(SendMessageW(seek,TBM_GETRANGEMAX,0,0),last);
+                assert!(SendMessageW(seek,TBM_GETNUMTICS,0,0)<=11);
+                SendMessageW(seek,WM_KEYDOWN,VK_END as _,0);
+                assert_eq!(SendMessageW(seek,TBM_GETPOS,0,0),last);
+                SendMessageW(seek,WM_KEYDOWN,VK_LEFT as _,0);
+                assert_eq!(SendMessageW(seek,TBM_GETPOS,0,0),last-1);
+            }
+            session.media_playing=Some(false);session.transport.play=true;
+            state().done.push_back(("media",Ok(session.clone())));tick(&mut ui);
+            let play=GetDlgItem(h,3521);
+            assert_ne!(GetWindowLongW(play,GWL_STYLE) as u32 & WS_VISIBLE,0);
+            assert_eq!(crate::ui::window_text(play,64),"Play");
+            assert_ne!(IsWindowEnabled(play),0);
+            state().busy.insert("media");
+            ui.command(3521,BN_CLICKED as u16);
+            assert_eq!(state().pending_media.pop_front(),Some(("play".into(),0)));
+            state().busy.remove("media");
+            session.transport.play=false;
+            state().done.push_back(("media",Ok(session)));tick(&mut ui);
+            assert_eq!(IsWindowEnabled(play),0);
+            state().done.push_back(("media",Ok(View::default())));tick(&mut ui);
+            assert_eq!(GetWindowLongW(seek,GWL_STYLE) as u32 & WS_VISIBLE,0);
             state().cache.remove("media");drop(ui);DestroyWindow(h);
+        });
+    }
+    #[test]
+    #[ignore="uses a private notification popup with synthetic Windows notification IDs"]
+    fn notification_popup_updates_and_clears_only_painted_items(){
+        use windows_sys::Win32::{Foundation::RECT,UI::WindowsAndMessaging::*};
+        let feed=|names:&[&str]|crate::with_ui(|ui|{
+            let entries=names.iter().map(|n|(n.to_string(),format!("App · {n}"))).collect();
+            state().done.push_back(("notifications",Ok(View{privacy:Some("title".into()),notifications:Some(entries),..Default::default()})));
+            tick(ui);
+        });
+        crate::island_capture_test::with_workflow_window(|_,hwnd|unsafe{
+            feed(&["A"]);
+            SendMessageW(GetDlgItem(hwnd,180),BM_CLICK,0,0);
+            let popup=FindWindowW(crate::ui::wide("BuddyRustNotificationCenter").as_ptr(),std::ptr::null());
+            assert!(!popup.is_null());let mut before=RECT::default();GetClientRect(popup,&mut before);
+            feed(&["D","C","B","A"]);
+            let mut rect=RECT::default();GetClientRect(popup,&mut rect);
+            assert!(rect.bottom>before.bottom);
+            // The private desktop has no compositor scheduling native paints.
+            SendMessageW(popup,WM_PAINT,0,0);
+            // A newer item has arrived since the last paint, at the same window size.
+            feed(&["E","D","C","B","A"]);
+            SendMessageW(popup,WM_KEYDOWN,13,0);
+            feed(&["E","D","C","B","A"]);
+            assert_eq!(notice_titles(),["App · E"]);
+            DestroyWindow(popup);
         });
     }
     #[test]

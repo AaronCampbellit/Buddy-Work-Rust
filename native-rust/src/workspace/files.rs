@@ -128,8 +128,16 @@ pub(super) fn open_selected(ui:&Ui,page:&str,row:&[String],reveal:bool)->Result<
     if page=="quick"&&!path.extension().is_some_and(|s|s.eq_ignore_ascii_case("exe")){return Err("This app pin is unavailable.".into());}
     if reveal{platform::reveal(path)?;}else{platform::open(ui.hwnd.0,path.as_os_str())?;}Ok("Opened.".into())
 }
+pub(super) fn missing_copy(row:&[String])->bool{
+    row.get(2).is_some_and(|kind|kind=="copy") && row.first().is_some_and(|path|
+        fs::symlink_metadata(path).is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound))
+}
 pub(super) fn trash(ui:&mut Ui,index:usize,row:&[String])->Result<String,String>{
     if row.get(2).map(String::as_str)!=Some("copy"){return Err("Only Buddy-managed copies can be removed here.".into());}
+    if missing_copy(row){
+        super::persist_rows(ui,"files",|rows|{rows.remove(index);})?;
+        return Ok("Removed the missing shelf entry.".into());
+    }
     let root=fs::canonicalize(storage(ui)).map_err(error)?;
     let src=fs::canonicalize(row.first().ok_or("Select a copy.")?).map_err(error)?;
     let bucket=src.parent().ok_or("Invalid saved copy.")?;
@@ -156,7 +164,7 @@ pub(super) fn location(ui:&Ui)->PathBuf{storage(ui)}
     initialized:bool,
 }
 impl Downloads {
-    pub fn refresh(&mut self,dir:&Path,rows:&mut Vec<Vec<String>>,cleared_at:u128)->bool{
+    pub fn refresh(&mut self,dir:&Path,rows:&mut Vec<Vec<String>>,cleared_at:u128,dismissed:&mut Vec<Vec<String>>)->bool{
         let Ok(entries)=fs::read_dir(dir) else{return false};
         let stamp=now();
         let mut changed=false;
@@ -167,6 +175,17 @@ impl Downloads {
             let modified=m.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_millis()).unwrap_or(0);
             current.insert(e.path(),(m.len(),modified));files.push((modified,e.path(),m.len()));
         }
+        let before=dismissed.len();
+        dismissed.retain(|row|{
+            let Some(path)=row.first() else{return false};
+            let Some(&(len,modified))=current.get(Path::new(path)) else{
+                return fs::symlink_metadata(path).is_err_and(|e|e.kind()!=std::io::ErrorKind::NotFound);
+            };
+            row.get(1).and_then(|v|v.parse().ok())==Some(len) && row.get(2).and_then(|v|v.parse().ok())==Some(modified)
+        });
+        changed|=dismissed.len()!=before;
+        let hidden:HashSet<_>=dismissed.iter().map(|row|Path::new(&row[0])).collect();
+        files.retain(|(_,path,_)|!hidden.contains(path.as_path()));
         if !self.initialized{
             files.sort_by_key(|(m,_,_)|std::cmp::Reverse(*m));files.truncate(24);
         }
@@ -191,7 +210,7 @@ impl Downloads {
         // Mark vanished files explicitly. When a browser renames a known partial,
         // only the final entry remains visible after the same-directory rescan.
         let before=rows.len();
-        rows.retain(|r|r.first().is_some_and(|p|current.contains_key(Path::new(p))));
+        rows.retain(|r|r.first().is_some_and(|p|current.contains_key(Path::new(p))&&!hidden.contains(Path::new(p))));
         changed|=rows.len()!=before;rows.truncate(24);
         self.settled.retain(|p,_|current.contains_key(p));self.seen=current;self.initialized=true;
         changed
@@ -201,7 +220,7 @@ impl Downloads {
     use super::*;
     #[test]fn web_targets(){assert!(valid_url("https://example.com/a"));assert!(!valid_url("file:///C:/"));assert!(!valid_url("https://good.example\\@other"));assert!(!valid_url("https://"));}
     #[test]fn downloads_tracks_renames_and_clear(){let d=std::env::temp_dir().join(format!("buddy-native-dl-{}",now()));fs::create_dir(&d).unwrap();let partial=d.join("report.pdf.crdownload");fs::write(&partial,[1,2,3]).unwrap();
-        let mut track=Downloads::default();let mut rows=Vec::new();assert!(track.refresh(&d,&mut rows,0));assert_eq!(rows[0][2],"Downloading");assert_eq!(rows[0][3],"3");fs::rename(partial,d.join("report.pdf")).unwrap();assert!(track.refresh(&d,&mut rows,0));assert_eq!(rows.len(),1);assert_eq!(rows[0][1],"report.pdf");rows.clear();track.refresh(&d,&mut rows,0);assert!(rows.is_empty());let mut restarted=Downloads::default();restarted.refresh(&d,&mut rows,now());assert!(rows.is_empty());fs::remove_dir_all(d).unwrap();}
+        let mut dismissed=Vec::new();let mut track=Downloads::default();let mut rows=Vec::new();assert!(track.refresh(&d,&mut rows,0,&mut dismissed));assert_eq!(rows[0][2],"Downloading");assert_eq!(rows[0][3],"3");fs::rename(partial,d.join("report.pdf")).unwrap();assert!(track.refresh(&d,&mut rows,0,&mut dismissed));assert_eq!(rows.len(),1);assert_eq!(rows[0][1],"report.pdf");rows.clear();track.refresh(&d,&mut rows,0,&mut dismissed);assert!(rows.is_empty());let mut restarted=Downloads::default();restarted.refresh(&d,&mut rows,now(),&mut dismissed);assert!(rows.is_empty());fs::remove_dir_all(d).unwrap();}
 }
 
 #[cfg(test)]mod copy_tests{

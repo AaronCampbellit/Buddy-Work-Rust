@@ -178,3 +178,102 @@ fn overflow_and_nested_controls() {
     let _=fs::remove_dir_all(root);
     assert!(failures.is_empty(),"{}",failures.join("\n"));
 }
+
+#[test]
+#[ignore="exercises a native trackbar on a private desktop with a disposable profile"]
+fn stepped_scale_tracks_input_and_persists_percent() {
+    use windows_sys::Win32::UI::Controls::{
+        TBM_GETCHANNELRECT, TBM_GETLINESIZE, TBM_GETNUMTICS, TBM_GETPAGESIZE,
+        TBM_GETRANGEMAX, TBM_GETTHUMBRECT,
+    };
+    let profile = env::temp_dir().join(format!("Buddy-scale-{}-{}", std::process::id(), core::now()));
+    let mut records = storage::Records::new();
+    records.insert("settings".into(), [["scale", "83"], ["motion", "on"]]
+        .map(|row| row.map(str::to_owned).to_vec()).to_vec());
+    storage::save(&profile, &records).unwrap();
+    let saved = || storage::load(&profile).unwrap()["settings"].iter()
+        .find(|row| row[0] == "scale").unwrap()[1].clone();
+    workspace::with_private_test_desktop(|| unsafe {
+        let hwnd = create_app(&profile, true, &[]);
+        with_ui(|ui| ui.navigate("settings"));
+        click(GetDlgItem(hwnd, 3210), 3201);
+        let pane = GetDlgItem(hwnd, 3211);
+        let slider = GetDlgItem(pane, 3624);
+        assert!(!slider.is_null());
+        SendMessageW(pane, WM_VSCROLL, SB_BOTTOM as _, 0);
+        SetFocus(slider);
+        let key = |key: u16| {
+            SendMessageW(slider, WM_KEYDOWN, key as _, 0);
+            SendMessageW(slider, WM_KEYUP, key as _, 0);
+        };
+        let zoom = || read_ui(|ui| ui.zoom).unwrap();
+        assert_eq!(zoom(), 85);
+        assert_eq!(saved(), "83");
+        assert_eq!(ui::window_text(slider, 64), "Island scale, 85%");
+        assert_eq!(SendMessageW(slider, TBM_GETRANGEMAX, 0, 0), 20);
+        assert_eq!(SendMessageW(slider, TBM_GETLINESIZE, 0, 0), 1);
+        assert_eq!(SendMessageW(slider, TBM_GETPAGESIZE, 0, 0), 2);
+        assert_eq!(SendMessageW(slider, TBM_GETNUMTICS, 0, 0), 21);
+        for (input, expected) in [(VK_RIGHT, 90), (VK_END, 175), (VK_HOME, 75),
+                                  (VK_NEXT, 85), (VK_PRIOR, 75)] {
+            key(input);
+            assert_eq!(zoom(), expected, "virtual key {input}");
+            assert_eq!(saved(), expected.to_string());
+        }
+        // Use the native thumb geometry so these interactions also work at minimum scale.
+        SendMessageW(pane, WM_VSCROLL, SB_BOTTOM as _, 0);
+        let mut channel = RECT::default();
+        let mut thumb = RECT::default();
+        SendMessageW(slider, TBM_GETCHANNELRECT, 0, &mut channel as *mut _ as _);
+        SendMessageW(slider, TBM_GETTHUMBRECT, 0, &mut thumb as *mut _ as _);
+        let y = (thumb.top + thumb.bottom) / 2;
+        let point = |x: i32| ((y << 16) | x) as isize;
+        let at_thumb = point((thumb.left + thumb.right) / 2);
+        let target = point(channel.left + (channel.right - channel.left) * 2 / 7);
+        SendMessageW(slider, WM_LBUTTONDOWN, 1, at_thumb);
+        SendMessageW(slider, WM_MOUSEMOVE, 1, target);
+        let position = SendMessageW(slider, WM_USER, 0, 0) as i32;
+        let value = 75 + position * 5;
+        assert!(position > 0 && position < 20, "dragged to {position}");
+        assert_eq!(ui::window_text(slider, 64), format!("Island scale, {value}%"));
+        assert_eq!(zoom(), 75);
+        assert_eq!(saved(), "75");
+        SendMessageW(slider, WM_LBUTTONUP, 0, target);
+        assert_eq!(zoom(), value);
+        assert_eq!(saved(), value.to_string());
+
+        key(VK_HOME);
+        SendMessageW(pane, WM_VSCROLL, SB_BOTTOM as _, 0);
+        let mut client = RECT::default();
+        GetClientRect(slider, &mut client);
+        SendMessageW(slider, TBM_GETTHUMBRECT, 0, &mut thumb as *mut _ as _);
+        for (theme, button) in [("light", 3616), ("dark", 3615)] {
+            click(pane, button);
+            SendMessageW(pane, WM_VSCROLL, SB_BOTTOM as _, 0);
+            UpdateWindow(slider);
+            let color = read_ui(|ui| chrome::muted(ui.appearance)).unwrap();
+            let tick = Rgba([color as u8, (color >> 8) as u8, (color >> 16) as u8, 255]);
+            let pixels = render(slider, client);
+            if let Some(folder) = env::var_os("BUDDY_UI_CAPTURE_DIR") {
+                save(Path::new(&folder), &format!("scale-slider-{theme}-75"), &pixels);
+            }
+            let ticks_visible = (thumb.bottom..client.bottom-1).any(|y| {
+                let row = |x| pixels.get_pixel(x as u32, y as u32);
+                (1..client.right).filter(|&x| *row(x) == tick && *row(x-1) != tick).count() == 21
+            });
+            assert!(ticks_visible, "all 21 {theme} tick marks must fit below the thumb at 75%");
+        }
+        SendMessageW(slider, TBM_GETCHANNELRECT, 0, &mut channel as *mut _ as _);
+        let track_x = channel.left + (channel.right - channel.left) * 3 / 4;
+        let track_y = (channel.top + channel.bottom) / 2;
+        let track_click = ((track_y << 16) | track_x) as isize;
+        SendMessageW(slider, WM_LBUTTONDOWN, 1, track_click);
+        SendMessageW(slider, WM_LBUTTONUP, 0, track_click);
+        assert_eq!(zoom(), 85);
+        close_app(hwnd);
+        let reopened = create_app(&profile, false, &[]);
+        assert_eq!(zoom(), 85);
+        close_app(reopened);
+    });
+    fs::remove_dir_all(profile).unwrap();
+}

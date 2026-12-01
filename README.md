@@ -19,7 +19,7 @@ Buddy keeps notes, clipboard history, downloads, timers, and device controls in 
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/clipboard-overflow.png"><img src="docs/screenshots/clipboard-overflow.png" width="390" alt="Clipboard in dark mode with an image, a map link and a scrollable grid of field notes"></a>
 </p>
 
-**Home** shows a selected note alongside playback controls for the current track. **Notes** gives each title its own line in the list. Open a note to edit its formatted text, inline images, links, and reminder.
+**Home** shows a selected note, including pasted images, alongside playback controls for the current track. The seek slider moves in 5-second steps, or 1-second steps for clips under 10 seconds, and can reach the exact end of a track. Drag the lower-right corner of an image in Home or Notes to resize it. Buddy keeps its proportions and remembers the size for that copy. Right-click the image for **Fit to note width**, **Show full size**, or **Show as preview**. **Notes** gives each title its own line in the list. Open a note to edit its formatted text, inline images, links, and reminder.
 
 <p>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/home-playing.png"><img src="docs/screenshots/home-playing.png" width="390" alt="Home with a coastal trail guide and the Harbor Loop track playing"></a>
@@ -43,7 +43,7 @@ The **Workspaces** menu follows Buddy’s appearance. Use the arrow keys to brow
 | **[Media and notifications](#media-and-notifications)** | Control playback in compatible apps. With Windows notification access enabled, choose whether previews show an icon, a title, or the full message. |
 | **[Audio and camera](#audio-and-camera)** | Mute or change volume, choose default audio devices, and adjust supported camera controls. The virtual camera studio adds backgrounds, picture-in-picture, and a standby screen. |
 | **[Island settings](#settings-and-diagnostics)** | Choose a monitor, screen position, theme, and scale. Open on click or hover, reduce motion, or hide the island during fullscreen apps. |
-| **[Rewrite](#image-markup-ocr-and-rewrite) and [diagnostics](#settings-and-diagnostics)** | Send selected text to a separately installed Codex CLI for an optional rewrite. Capture a local performance report or check a configured update feed. |
+| **[Rewrite](#image-markup-ocr-and-rewrite) and [diagnostics](#settings-and-diagnostics)** | Send selected text to a separately installed Codex CLI for an optional rewrite. Capture a local performance report or check GitHub for a newer Buddy release. |
 
 ## File shelf and Downloads
 
@@ -129,7 +129,7 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
 
 ## Settings and diagnostics
 
-**General** includes launch at login, performance capture, and update checks. **Appearance** lets you set custom colors, order the tabs, and adjust scale and motion.
+**General** includes launch at login, performance capture, and update checks. **Appearance** lets you set custom colors, order the tabs, and adjust motion and scale. Island scale runs from 75% to 175% in 5-percentage-point steps.
 
 <p>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" width="390" alt="General settings with launch-at-login and performance diagnostics"></a>
@@ -150,7 +150,7 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/settings-files.png"><img src="docs/screenshots/settings-files.png" width="390" alt="Saved files settings with shortcuts for the storage folder and file shelf"></a>
 </p>
 
-**Updates and diagnostics** can record 15 seconds of local CPU, memory, and handle counts, open the report folder, or check a configured update feed.
+**Updates and diagnostics** can record 15 seconds of local CPU, memory, and handle counts, open the report folder, or check GitHub for a newer Buddy release.
 
 <p>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/diagnostics.png"><img src="docs/screenshots/diagnostics.png" width="390" alt="Updates and diagnostics with buttons to capture a report, open reports, check for updates and open a release"></a>

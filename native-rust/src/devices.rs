@@ -2,6 +2,9 @@
 mod audio;
 mod effects;
 mod helper;
+mod input_picker;
+pub(crate) use input_picker::{InputList,InputOptions};
+pub(crate) use studio::{choose_input,input_labels};
 mod key_picker;
 mod ocr;
 mod physical;
@@ -115,6 +118,7 @@ pub fn action(ui:&mut Ui,page:&str,key:&str)->Result<String,String>{
 pub fn stop(){ocr::release(true);scan_worker::cancel();physical::stop();studio::stop();}
 pub fn leave(page:&str){scan_worker::cancel();if page=="camera"{physical::stop();}if page=="studio"{studio::leave();}}
 pub fn restore(profile:&Path){studio::restore(profile);}
+pub(crate) use studio::poll_activity;
 pub fn activity()->Result<Value,String>{studio::activity()}
 pub fn call_control(key:&str)->Result<String,String>{studio::call_control(key)}
 
