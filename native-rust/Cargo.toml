@@ -1,6 +1,6 @@
 [package]
 name = "buddy-work-native"
-version = "0.1.1-beta.54"
+version = "0.1.1-beta.55"
 edition = "2021"
 publish = false
 default-run = "BuddyRust"
