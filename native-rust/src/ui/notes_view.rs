@@ -111,7 +111,7 @@ impl Ui {
         let close = rect(detail.right-p(27), detail.top, p(27), p(25));
         let stamp = self.note_stamp();
         let dc = unsafe { GetDC(self.hwnd.0) };
-        let stamp_width = width(dc, &stamp, self.fonts[8]);
+        let stamp_width=chrome::label_width(dc,&stamp,self.fonts[8],mix(self.appearance.0,self.appearance.2,162));
         unsafe { ReleaseDC(self.hwnd.0, dc); }
         let updated = rect(close.left-p(7)-stamp_width, detail.top, stamp_width, p(25));
         let title = RECT { right: updated.left-p(7), bottom: detail.top+p(25), ..detail };
@@ -274,7 +274,9 @@ impl Ui {
             let hovered = unsafe { GetPropW(self.list,wide("BuddyNoteHover").as_ptr()) as usize };
             let hot = hovered >> 2 == di.itemID as usize + 1;
             let area = RECT { bottom:r.bottom-p(4), ..r };
-            let base = if selected { mix(bg,accent,27) } else if hot { mix(bg,ink,16) } else { bg };
+            let selection=if selected{chrome::scroll::selection_colors()}else{None};
+            let base=selection.map(|pair|pair.0).unwrap_or_else(||if selected{mix(bg,accent,27)}else if hot{mix(bg,ink,16)}else{bg});
+            let (ink,muted,accent)=selection.map_or((ink,muted,accent),|(_,selected_ink)|(selected_ink,selected_ink,selected_ink));
             panel(dc,area,p(8),base,if focus {accent} else if selected {mix(bg,accent,100)} else {base});
             if selected { fill(dc,rect(area.left+p(1),area.top+p(8),p(2),area.bottom-area.top-p(16)),accent); }
             let pinned = row[3]=="1";

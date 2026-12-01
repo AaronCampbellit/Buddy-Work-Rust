@@ -2,6 +2,7 @@
 
 101 ICON "buddy.ico"
 1 24 "buddy.manifest"
+320 24 "widget-chooser.manifest"
 
 1 VERSIONINFO
 FILEVERSION BUDDY_VERSION_NUM

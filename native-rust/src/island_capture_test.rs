@@ -9,7 +9,9 @@ unsafe fn render(hwnd:HWND,area:RECT)->RgbaImage {
 }
 unsafe fn render_layers(hwnd:HWND,area:RECT,children:bool)->RgbaImage {
     let mut client=RECT::default();assert_ne!(GetClientRect(hwnd,&mut client),0);
-    let (w,h)=(client.right,client.bottom);
+    render_in_bounds(hwnd,area,children,client.right,client.bottom)
+}
+unsafe fn render_in_bounds(hwnd:HWND,area:RECT,children:bool,w:i32,h:i32)->RgbaImage {
     assert!(area.left>=0 && area.top>=0 && area.right<=w && area.bottom<=h);
     let dc=CreateCompatibleDC(null_mut());
     let mut info=BITMAPINFO::default();
@@ -298,14 +300,21 @@ fn opening_tab_click_and_reversal_preserve_visible_targets(){
             let mut rect=RECT::default();GetWindowRect(GetDlgItem(hwnd,id),&mut rect);rect.left
         };
         let compact_bell=left(ui::COMPACT_TOOLS as i32);
+        let bell_bounds=||read_ui(|u|u.motion_tool_bounds(&island::frame())[0].1).unwrap();
+        let screen_left=||{let r=bell_bounds();let mut p=POINT{x:r.left,y:r.top};ClientToScreen(hwnd,&mut p);p.x};
         with_ui(|u|shell::expand(u,true));
-        assert_eq!(left(180),compact_bell,"the first opening frame keeps the bell in place");
+        assert_eq!(screen_left(),compact_bell,"the first opening frame keeps the painted bell in place");
         with_ui(|u|shell::capture_transition_at(u,Duration::from_millis(95)));
-        let bell=left(180);
+        let bell=screen_left();
+        let r=bell_bounds();let x=(r.left+r.right)/2;let y=(r.top+r.bottom)/2;
+        let bell_point=((y as u16 as usize)<<16 | x as u16 as usize) as isize;
+        SendMessageW(hwnd,WM_LBUTTONDOWN,1,bell_point);
+        assert_eq!(NAV_PRESS.get(),GetDlgItem(hwnd,180),"the painted bell has a matching live target");
+        SendMessageW(hwnd,WM_CANCELMODE,0,0);
         with_ui(|u|shell::expand(u,false));
-        assert_eq!(left(180),bell,"reversing from opening preserves the displayed bell position");
+        assert_eq!(screen_left(),bell,"reversing from opening preserves the displayed bell position");
         with_ui(|u|shell::expand(u,true));
-        assert_eq!(left(180),bell,"reversing from closing preserves the displayed bell position");
+        assert_eq!(screen_left(),bell,"reversing from closing preserves the displayed bell position");
 
         let tab=GetDlgItem(hwnd,173);let mut rc=RECT::default();GetWindowRect(tab,&mut rc);
         let mut point=POINT{x:(rc.left+rc.right)/2,y:(rc.top+rc.bottom)/2};
@@ -564,6 +573,27 @@ fn opening_pinned_note_preserves_both_editors() {
         let image_pixels=fixture_pixels(&pixels);
         if let Some(dir)=env::var_os("BUDDY_UI_CAPTURE_DIR"){save(&PathBuf::from(dir),"pinned-note-open",&pixels);}
         assert!(image_pixels>200,"the reopened inline image must paint in the main workspace, found {image_pixels} fixture pixels");
+        note_preview::clear();
+        with_ui(|u|{
+            // Force the transition even when the private station itself has
+            // client animations disabled. The newly saved RichEdit is live.
+            u.expanded=false;island::request(false,false);mask_workspace_for_animation(h,true);
+            shell::capture_transition_at(u,std::time::Duration::from_millis(18));
+        });
+        assert!(read_ui(|u|note_preview::activate(u,"example")).unwrap(),
+            "a newly saved note's closing image is reusable before even one background warm");
+        note_preview::dismiss();
+        with_ui(|u|{
+            let editor=u.images.editor;let mut from=0u32;let mut to=0u32;
+            SendMessageW(editor,0xb0,&mut from as *mut _ as usize,&mut to as *mut _ as isize);
+            let changed=if from==0{1}else{0};SendMessageW(editor,0xb1,changed,changed as isize);
+            assert!(!note_preview::can_cover_live_note(u),"changed rich-text selection invalidates the saved editor view");
+            SendMessageW(editor,0xb1,from as usize,to as isize);
+            let title=u.input();u.set_input("An independently replaced title");
+            assert!(!note_preview::can_cover_live_note(u),"the protected note and displayed title must agree");
+            u.set_input(&title);
+        });
+        with_ui(|u|shell::capture_transition_at(u,std::time::Duration::from_millis(300)));
         with_ui(|u|{
             u.records.get_mut("notes").unwrap().clear();u.active_note=None;u.navigate("notes");
             assert!(u.note_ids.is_empty()&&u.input().is_empty()&&u.detail().is_empty());
@@ -592,6 +622,10 @@ fn idle_pinned_preview_contains_the_actual_inline_art_and_rejects_edited_data(){
         };
         wait_ready();
         assert!(note_preview::fixture_colors()>220,"selected note image must paint in the preview");
+        note_preview::dismiss();
+        assert!(!note_preview::active());
+        assert!(read_ui(|u|note_preview::activate(u,"example")).unwrap(),
+            "reopening an unchanged note reuses its finished native preview immediately");
 
         // A freshly opened pinned note shows its tabs in the preview before
         // the native workspace HWNDs are visible. A press at those displayed
@@ -625,6 +659,7 @@ fn idle_pinned_preview_contains_the_actual_inline_art_and_rejects_edited_data(){
         with_ui(|u|{
             u.locked=true;side_widgets::sync(u);
             assert!(!note_preview::active(),"locking discards the active note preview");
+            assert!(!note_preview::activate(u,"example"),"locking also discards the reusable image");
         });
         close_app(h);
     });
@@ -766,6 +801,14 @@ fn thousand_note_pinned_idle_and_autosave() {
 #[ignore="real native note rows, accessible button names and tooltips on an isolated Windows desktop"]
 fn note_titles_and_header_tools_at_three_scales() {
     use windows_sys::Win32::UI::Controls::{TTM_GETTEXTW,TTF_IDISHWND,TTTOOLINFOW,TOOLTIPS_CLASSW};
+    unsafe fn accessible_name(button:HWND)->String {
+        use windows::{core::Interface,Win32::{System::Variant::VARIANT,UI::Accessibility::{AccessibleObjectFromWindow,IAccessible}}};
+        let mut pointer=null_mut();
+        AccessibleObjectFromWindow(TypedWindow(button),OBJID_CLIENT as u32,&IAccessible::IID,&mut pointer).unwrap();
+        let provider=IAccessible::from_raw(pointer);
+        assert_eq!(i32::try_from(&provider.get_accRole(&VARIANT::from(0i32)).unwrap()).unwrap(),43,"native push button");
+        provider.get_accName(&VARIANT::from(0i32)).unwrap().to_string()
+    }
     let supplied=env::var_os("BUDDY_ISLAND_FIXTURES").map(PathBuf::from);
     let fixtures=supplied.clone().unwrap_or_else(||env::temp_dir().join(format!("Buddy-readability-{}-{}",std::process::id(),core::now())));
     if supplied.is_none(){seed_profiles(&fixtures);}
@@ -805,19 +848,51 @@ fn note_titles_and_header_tools_at_three_scales() {
                 save(directory,&format!("notes-title-{zoom}"),&render(hwnd,island::frame().body));
             }
         }
-        // Check the same window text used by Win32's native button accessibility
-        // provider. Only the active tool (including its subpages) gains a suffix.
+        // Drive the monitor DPI inputs through the same layout and font update
+        // paths without changing the virtual machine's physical display setup.
+        for monitor_dpi in [96,144,192,96] {
+            with_ui(|u|{
+                u.zoom=100;u.monitor_dpi=monitor_dpi;
+                let layout=island::Layout::new(RECT{left:0,top:0,right:2400,bottom:1400},
+                    monitor_dpi,100,island::Placement::Center,376,&[]);
+                let host=layout.host;
+                island::configure(layout,true);island::request(true,true);
+                SetWindowPos(hwnd,null_mut(),host.left,host.top,host.right-host.left,host.bottom-host.top,SWP_NOZORDER|SWP_NOACTIVATE);
+                u.apply_appearance();u.layout();
+            });
+            let mut r=RECT::default();GetWindowRect(GetDlgItem(hwnd,173),&mut r);
+            let scale=monitor_dpi as f32/96.0;
+            assert_eq!(r.bottom-r.top,(31.0*scale).round() as i32,"real tab hit target after DPI change");
+            let mut row=RECT::default();SendMessageW(GetDlgItem(hwnd,ui::LIST as i32),LB_GETITEMRECT,0,&mut row as *mut _ as _);
+            assert_eq!(row.bottom-row.top,(61.0*scale).round() as i32,"accessible row scales after monitor change");
+        }
+        // Read what Windows actually exposes through MSAA, including subpages.
         let names=["Recent notifications","Widgets","Devices","Settings"];
         for (page,selected) in [("widgets",Some(1)),("audio",Some(2)),("studio",Some(2)),("settings",Some(3)),("diagnostics",Some(3)),("home",None)] {
             with_ui(|u|u.navigate(page));
             for (index,name) in names.iter().enumerate(){
                 let expected=if selected==Some(index){format!("{name}, current page")}else{name.to_string()};
-                assert_eq!(ui::window_text(GetDlgItem(hwnd,180+index as i32),64),expected,"on {page}");
+                assert_eq!(accessible_name(GetDlgItem(hwnd,180+index as i32)),expected,"on {page}");
             }
             if page=="widgets" {
                 if let Some(directory)=&output{save(directory,"widgets-current-tool",&render(hwnd,island::frame().body));}
             }
         }
+        for (page,active) in [("home",0),("files",1),("markup",2),("notes",3)]{
+            with_ui(|u|u.navigate(page));
+            for (index,name) in ["Home","Quick Access","Clipboard","Notes"].iter().enumerate(){
+                let expected=if index==active{format!("{name}, current page")}else{name.to_string()};
+                assert_eq!(accessible_name(GetDlgItem(hwnd,170+index as i32)),expected);
+            }
+        }
+        let tab=GetDlgItem(hwnd,173);
+        let previous=chrome::scroll::selection_colors();
+        chrome::scroll::set_test_selection(Some((0x800000,0x00ffff)));
+        let mut bounds=RECT::default();GetClientRect(tab,&mut bounds);
+        let shot=render(tab,bounds);
+        assert!(shot.pixels().filter(|p|p.0[..3]==[0,0,128]).count()>200,"active tab uses system selection background");
+        assert!(shot.pixels().filter(|p|p.0[..3]==[255,255,0]).count()>3,"accessible selected ink");
+        chrome::scroll::set_test_selection(previous);
         let mut tips=null_mut();
         loop {
             tips=FindWindowExW(null_mut(),tips,TOOLTIPS_CLASSW,null());
@@ -1093,4 +1168,53 @@ fn rewrite_draft_and_skipped_focus_survive_navigation(){
         assert_eq!(ui::window_text(source,100),"A manually typed draft");
         assert_eq!(ui::window_text(result,100),"Earlier result");
     });
+}
+
+#[test]
+#[ignore="in-process capture of the native chooser on a private Windows station"]
+fn dark_widget_picker_keeps_native_rows_and_paints_the_selection(){
+    let root=std::env::temp_dir().join(format!("Buddy-widget-picker-{}",std::process::id()));
+    let profile=root.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    if let Some(fixtures)=std::env::var_os("BUDDY_ISLAND_FIXTURES"){
+        std::fs::copy(PathBuf::from(fixtures).join("fixture-empty/state-v1.dpapi"),profile.join("state-v1.dpapi")).unwrap();
+    }else{
+        storage::save(&profile,&storage::Records::new()).unwrap();
+    }
+    let output=std::env::var_os("BUDDY_UI_CAPTURE_DIR").map(PathBuf::from);
+    if let Some(folder)=&output{std::fs::create_dir_all(folder).unwrap();}
+    workspace::with_private_test_desktop(||unsafe {
+        use windows_sys::Win32::UI::Controls::{GetComboBoxInfo,COMBOBOXINFO};
+        let root=create_app(&profile,true,&[]);
+        with_ui(|ui|{core::set(ui,"theme","dark");ui.apply_appearance();
+            ui.records.insert("notes".into(),(0..1000).map(|idx|vec![format!("id{idx}"),format!("Picker note {idx:04}"),"Text".to_owned(),"0".into(),"1".into(),"".into(),"1".into()]).collect());
+            ui.navigate("widgets");});
+        let control=GetDlgItem(GetDlgItem(root,1900),1903);assert!(!control.is_null());
+        assert_eq!(SendMessageW(control,CB_GETCOUNT,0,0),1001);SetFocus(control);SendMessageW(control,CB_SETCURSEL,124,0);
+        let mut combo=COMBOBOXINFO{cbSize:std::mem::size_of::<COMBOBOXINFO>() as _,..Default::default()};assert_ne!(GetComboBoxInfo(control,&mut combo),0);
+        assert_ne!(GetWindowLongW(combo.hwndList,GWL_STYLE)&LBS_NODATA,0,"the comparison must exercise the virtualized collection");
+        let accessible_label=|index:usize|{
+            let len=SendMessageW(control,CB_GETLBTEXTLEN,index,0);assert!(len>0);
+            let mut text=vec![0u16;len as usize+1];SendMessageW(control,CB_GETLBTEXT,index,text.as_mut_ptr() as _);
+            String::from_utf16_lossy(&text[..len as usize])
+        };
+        assert_eq!(accessible_label(0),"Off");
+        assert_eq!(accessible_label(124),"Picker note 0123");
+        assert_eq!(accessible_label(1000),"Picker note 0999");
+        assert_eq!(SendMessageW(control,CB_FINDSTRINGEXACT,usize::MAX,wide("PICKER NOTE 0123").as_ptr() as _),124);
+        SendMessageW(control,CB_SHOWDROPDOWN,1,0);assert_ne!(SendMessageW(control,CB_GETDROPPEDSTATE,0,0),0);
+        for (kind,h) in [("field",control),("list",combo.hwndList)]{
+            let mut bounds=RECT::default();GetWindowRect(h,&mut bounds);let w=bounds.right-bounds.left;let hgt=bounds.bottom-bounds.top;
+            assert!(w>0&&hgt>0&&w<1200&&hgt<1000);
+            let area=RECT{left:0,top:0,right:w,bottom:hgt};
+            let image=render_in_bounds(h,area,true,w,hgt);
+            let painted=image.pixels().filter(|p|p[3]!=0).count();
+            let dark=image.pixels().filter(|p|p[3]!=0 && p[0]<128 && p[1]<128 && p[2]<128).count();
+            assert!(painted>(w*hgt/2) as usize,"{kind} painted {painted} pixels");
+            assert!(dark>painted/2,"{kind} lost its dark surface");
+            if let Some(folder)=&output{save(folder,&format!("widget-picker-{kind}"),&image);}
+        }
+        SendMessageW(control,CB_SHOWDROPDOWN,0,0);close_app(root);
+    });
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -7,6 +7,7 @@ use windows_sys::Win32::{
 };
 use crate::ui::wide;
 mod text;
+pub(crate) use text::clear_label_cache;
 pub(crate) mod menu;
 pub(crate) mod edit_menu;
 pub(crate) mod scroll;
@@ -39,6 +40,10 @@ pub fn text(dc:HDC,r:RECT,s:&str,font:HFONT,color:u32,flags:u32) {unsafe{
     let mut r=r;let data=wide(s);DrawTextW(dc,data.as_ptr(),(data.len()-1) as i32,&mut r,flags|DT_NOPREFIX|DT_END_ELLIPSIS);
     SelectObject(dc,previous);
 }}
+// Layout and drawing share mask metrics, including fractional glyph advances.
+pub fn label_width(dc:HDC,name:&str,font:HFONT,color:u32)->i32{
+    unsafe{text::natural_width(name,font,color)}.unwrap_or_else(||width(dc,name,font))
+}
 pub fn width(dc:HDC,s:&str,font:HFONT)->i32 {unsafe{
     let previous=SelectObject(dc,font);let s=wide(s);let mut size=Default::default();
     GetTextExtentPoint32W(dc,s.as_ptr(),(s.len()-1) as i32,&mut size);SelectObject(dc,previous);size.cx
@@ -87,17 +92,59 @@ fn atlas()->&'static image::GrayImage {
     IMAGE.get_or_init(||image::load_from_memory(include_bytes!("island-icons.png")).expect("Buddy icon atlas").into_luma8())
 }
 pub fn icon(dc:HDC,x:i32,y:i32,size:i32,id:Icon,ink:u32,base:u32){
-    if size<1 || size>160{return}
-    let len=size as usize;let offset=id as u32*64;let atlas=atlas();
-    let mut pixels=vec![0u32;len*len];
-    for iy in 0..len {for ix in 0..len {
-        let sx=ix*64/len;let ex=((ix+1)*64/len).max(sx+1);
-        let sy=iy*64/len;let ey=((iy+1)*64/len).max(sy+1);
-        let mut alpha=0;
-        for py in sy..ey {for px in sx..ex {alpha+=u32::from(atlas.get_pixel(offset+px as u32,py as u32)[0]);}}
-        let c=mix(base,ink,alpha/((ex-sx)*(ey-sy)) as u32);
-        pixels[iy*len+ix]=((c&255)<<16)|(c&0xff00)|((c>>16)&255);
-    }}
+    atlas_icon(dc,x,y,size,atlas(),id as usize,ink,base);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IconKey {
+    atlas: *const image::GrayImage,
+    index: usize,
+    size: i32,
+    ink: u32,
+    base: u32,
+}
+
+thread_local! {
+    static ICON_PIXELS: std::cell::RefCell<std::collections::VecDeque<(IconKey,std::rc::Rc<[u32]>)>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+// The icon atlas is immutable. A focus, theme or DPI change uses a different
+// key, while unchanged toolbar and card glyphs can reuse their native pixels.
+pub(crate) fn atlas_icon(dc:HDC,x:i32,y:i32,size:i32,atlas:&'static image::GrayImage,index:usize,ink:u32,base:u32){
+    if !(1..=160).contains(&size){return}
+    let key=IconKey{atlas,index,size,ink,base};
+    let pixels=ICON_PIXELS.with_borrow_mut(|cache|{
+        if let Some(at)=cache.iter().position(|(cached,_)|*cached==key){
+            let entry=cache.remove(at).unwrap();
+            let pixels=std::rc::Rc::clone(&entry.1);
+            cache.push_front(entry);
+            return pixels
+        }
+        let side=size as usize;
+        let offset=index*64;
+        let mut pixels=Vec::with_capacity(side*side);
+        for iy in 0..side{
+            let sy=iy*64/side;let ey=((iy+1)*64/side).max(sy+1);
+            for ix in 0..side{
+                let sx=ix*64/side;let ex=((ix+1)*64/side).max(sx+1);
+                let mut alpha=0;
+                for row in sy..ey{
+                    let begin=row*atlas.width() as usize+offset+sx;
+                    alpha+=atlas.as_raw()[begin..begin+ex-sx].iter().map(|&a|u32::from(a)).sum::<u32>();
+                }
+                let color=mix(base,ink,alpha/((ex-sx)*(ey-sy)) as u32);
+                pixels.push(((color&255)<<16)|(color&0xff00)|((color>>16)&255));
+            }
+        }
+        let pixels:std::rc::Rc<[u32]>=pixels.into();
+        cache.push_front((key,std::rc::Rc::clone(&pixels)));
+        let mut count=cache.iter().map(|(_,p)|p.len()).sum::<usize>();
+        while count>64*1024 || cache.len()>128{
+            count-=cache.pop_back().unwrap().1.len();
+        }
+        pixels
+    });
     let mut info=BITMAPINFO::default();
     info.bmiHeader=BITMAPINFOHEADER{biSize:std::mem::size_of::<BITMAPINFOHEADER>() as _,biWidth:size,biHeight:-size,biPlanes:1,biBitCount:32,biCompression:BI_RGB,..Default::default()};
     unsafe{SetDIBitsToDevice(dc,x,y,size as _,size as _,0,0,0,size as _,pixels.as_ptr().cast(),&info,DIB_RGB_COLORS);}

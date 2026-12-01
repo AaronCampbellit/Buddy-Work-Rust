@@ -1,7 +1,7 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
-    for input in ["buddy.rc", "buddy.ico", "buddy.manifest"] {
+    for input in ["buddy.rc", "buddy.ico", "buddy.manifest", "widget-chooser.manifest"] {
         println!("cargo:rerun-if-changed={input}");
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

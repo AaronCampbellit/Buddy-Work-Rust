@@ -80,6 +80,7 @@ fn save_note_inner(ui:&mut Ui,keep_empty:bool)->Result<(),String>{
                 .and_then(|rows|rows.first()).and_then(|r|r.first());
             if row[1]==title && row[2]==body && stored_format==format.as_ref()
                 && crate::inline_images::placements(row,ui.records.get(&crate::inline_images::offset_key(&id)))==images {
+                crate::inline_images::note_saved(ui,row);
                 ui.dirty_note=false;
                 ui.new_note=false;
                 return Ok(());
@@ -110,6 +111,7 @@ fn save_note_inner(ui:&mut Ui,keep_empty:bool)->Result<(),String>{
     ui.dirty_note=false;
     ui.new_note=false;
     update_note_list(ui,captions_unchanged);
+    crate::inline_images::note_saved(ui,&ui.records["notes"][i]);
     Ok(())
 }
 pub(crate) fn write_note(ui:&mut Ui,i:usize,title:String,body:String,images:&[crate::inline_images::Placement],format:Option<String>)->Result<(),String>{

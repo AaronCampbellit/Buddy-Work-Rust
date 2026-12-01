@@ -75,7 +75,19 @@ fn overflow_and_nested_controls() {
         check(range.nMax+1>=last_card_bottom,"shelf scroll extent reaches the final rendered card after scrollbar width changes");
 
         with_ui(|u|u.navigate("clipboard"));
+        let grid=GetDlgItem(GetDlgItem(h,2200),2201);
         let card=GetDlgItem(grid,2240);
+        with_ui(|u|{
+            u.navigate("quick");
+            check(IsWindowVisible(grid)==0,"the retained clipboard grid is hidden on another page");
+            u.records.get_mut("clipboard").unwrap()[0][1]="Revised snippet".into();
+            u.navigate("clipboard");
+            check(GetDlgItem(GetDlgItem(h,2200),2201)==grid && GetDlgItem(grid,2240)==card,
+                  "returning to Clipboard keeps its native card controls");
+            check(ui::window_text(card,128).contains("Revised snippet"),"a clipboard edit made while away updates its accessible card");
+            u.records.get_mut("clipboard").unwrap()[0][1]="Snippet 000".into();
+            u.refresh_workspaces();
+        });
         let mut lines=3u32;
         SystemParametersInfoW(SPI_GETWHEELSCROLLLINES,0,(&mut lines as *mut u32).cast(),0);
         if lines>0{
@@ -159,6 +171,13 @@ fn overflow_and_nested_controls() {
         for _ in 0..8{
             with_ui(|u|u.navigate("widgets"));
             let timers=GetDlgItem(h,1900);let picker=GetDlgItem(timers,1903);
+            // The unopened native combo exposes the entire collection to keyboard and accessibility clients.
+            let expected=read_ui(|u|u.records["notes"].iter().filter(|r|r.len()>=7).count()).unwrap();
+            assert!(expected>64);
+            check(SendMessageW(picker,CB_GETCOUNT,0,0)==(expected+1) as isize,"widget picker exposes Off and every note");
+            let last_len=SendMessageW(picker,CB_GETLBTEXTLEN,expected,0);
+            check(last_len>0,"last widget choice has a native accessible caption");
+
             if lines>0{
                 let selected=SendMessageW(picker,CB_GETCURSEL,0,0);
                 wheel(picker,-120,1);

@@ -5,7 +5,10 @@ use super::*;
 use std::{cell::RefCell,collections::VecDeque,mem::size_of};
 
 const SCALE:i32=3;
-const CACHE_BYTES:usize=256*1024;
+// Keep the visible labels of several visited workspaces warm between tab
+// switches. Both pixel memory and Windows bitmap handles remain bounded.
+const CACHE_BYTES:usize=768*1024;
+const CACHE_ENTRIES:usize=192;
 
 struct Bitmap{handle:HBITMAP,bytes:*mut u32}
 impl Bitmap{
@@ -23,6 +26,14 @@ struct Labels{dc:HDC,items:VecDeque<Mask>,size:usize}
 impl Default for Labels{fn default()->Self{Self{dc:unsafe{CreateCompatibleDC(null_mut())},items:VecDeque::new(),size:0}}}
 impl Drop for Labels{fn drop(&mut self){unsafe{DeleteDC(self.dc);}}}
 thread_local!{static LABELS:RefCell<Labels>=RefCell::new(Labels::default());}
+
+pub(crate) fn clear_label_cache(){
+    LABELS.with(|slot|{
+        let mut labels=slot.borrow_mut();
+        labels.items.clear();
+        labels.size=0;
+    });
+}
 
 impl Labels{
     unsafe fn raster(&self,font:LOGFONTW,name:&str,limit:i32,color:u32)->Option<Mask>{
@@ -54,25 +65,35 @@ impl Labels{
         SelectObject(self.dc,old);DeleteObject(font);result
     }
 }
-pub(super) unsafe fn draw(dc:HDC,r:RECT,name:&str,font:HFONT,color:u32,flags:u32)->bool{
-    if flags&DT_SINGLELINE==0||name.is_empty()||name.len()>400||r.right<=r.left||r.bottom<=r.top{return false}
-    let mut lf=LOGFONTW::default();if GetObjectW(font,size_of::<LOGFONTW>()as _,(&mut lf as *mut LOGFONTW).cast())==0{return false}
-    let limit=r.right-r.left;
+unsafe fn with_mask<T>(name:&str,font:HFONT,limit:i32,color:u32,use_mask:impl FnOnce(HDC,&Mask)->T)->Option<T>{
+    if name.is_empty() || name.len()>400 || limit<=0{return None}
+    let mut lf=LOGFONTW::default();if GetObjectW(font,size_of::<LOGFONTW>()as _,(&mut lf as *mut LOGFONTW).cast())==0{return None}
     LABELS.with(|slot|{
-        let Ok(mut cache)=slot.try_borrow_mut()else{return false};if cache.dc.is_null(){return false}
+        let mut cache=slot.try_borrow_mut().ok()?;if cache.dc.is_null(){return None}
         let existing=cache.items.iter().position(|m|m.name==name && (m.limit==limit || (m.w<m.limit && m.w<=limit)) && m.color==color && m.font.height==lf.lfHeight && m.font.weight==lf.lfWeight && m.font.face==lf.lfFaceName);
         if let Some(i)=existing{let m=cache.items.remove(i).unwrap();cache.items.push_front(m);}
         else{
-            let Some(m)=cache.raster(lf,name,limit,color)else{return false};
+            let m=cache.raster(lf,name,limit,color)?;
             cache.size+=(m.w*m.h*4)as usize;cache.items.push_front(m);
-            while cache.size>CACHE_BYTES||cache.items.len()>64{let m=cache.items.pop_back().unwrap();cache.size-=(m.w*m.h*4)as usize;}
+            while cache.size>CACHE_BYTES||cache.items.len()>CACHE_ENTRIES{let m=cache.items.pop_back().unwrap();cache.size-=(m.w*m.h*4)as usize;}
         }
-        let Some(m)=cache.items.front()else{return false};
+        Some(use_mask(cache.dc,cache.items.front()?))
+    })
+}
+
+pub(super) unsafe fn natural_width(name:&str,font:HFONT,color:u32)->Option<i32>{
+    with_mask(name,font,i32::MAX,color,|_,mask|mask.w)
+}
+
+pub(super) unsafe fn draw(dc:HDC,r:RECT,name:&str,font:HFONT,color:u32,flags:u32)->bool{
+    let limit=r.right-r.left;
+    if flags&DT_SINGLELINE==0 || r.bottom<=r.top{return false}
+    with_mask(name,font,limit,color,|source,m|{
         let x=r.left+if flags&DT_CENTER!=0{(limit-m.w)/2}else if flags&DT_RIGHT!=0{limit-m.w}else{0};
         let y=r.top+if flags&DT_VCENTER!=0{(r.bottom-r.top-m.h)/2}else{0};
         let top=y.max(r.top);let ht=(y+m.h).min(r.bottom)-top;if ht<=0{return true}
-        let prev=SelectObject(cache.dc,m.bitmap.handle);
-        let drawn=AlphaBlend(dc,x,top,m.w,ht,cache.dc,0,top-y,m.w,ht,BLENDFUNCTION{BlendOp:AC_SRC_OVER as u8,BlendFlags:0,SourceConstantAlpha:255,AlphaFormat:AC_SRC_ALPHA as u8});
-        SelectObject(cache.dc,prev);drawn!=0
-    })
+        let prev=SelectObject(source,m.bitmap.handle);
+        let drawn=AlphaBlend(dc,x,top,m.w,ht,source,0,top-y,m.w,ht,BLENDFUNCTION{BlendOp:AC_SRC_OVER as u8,BlendFlags:0,SourceConstantAlpha:255,AlphaFormat:AC_SRC_ALPHA as u8});
+        SelectObject(source,prev);drawn!=0
+    }).unwrap_or(false)
 }

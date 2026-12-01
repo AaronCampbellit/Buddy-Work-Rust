@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-work-native"
-version = "0.1.1-beta.56"
+version = "0.1.1-beta.57"
 dependencies = [
  "html5gum",
  "image",
@@ -54,6 +54,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows",
+ "windows-core",
  "windows-sys",
 ]
 

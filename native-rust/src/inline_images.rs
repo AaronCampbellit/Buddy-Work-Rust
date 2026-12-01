@@ -238,7 +238,7 @@ unsafe fn place(hwnd:HWND,bounds:(i32,i32,i32,i32),visible:bool){
 
 #[derive(Default)]
 struct NoteHint {
-    font:Cell<HFONT>,color:Cell<u32>,ink:Cell<Option<(u32,u32)>>,
+    font:Cell<HFONT>,color:Cell<u32>,ink:Cell<Option<(u32,u32,u32)>>,
     painted:Cell<Option<(i32,i32)>>,
 }
 impl Drop for NoteHint {
@@ -320,7 +320,7 @@ impl Controls{
         let font_px=(css_px as f32*scaled).round() as i32;
         let state=(field,text,zoom,font_px);
         unsafe {
-            if self.hint.ink.replace(Some((text,accent)))!=Some((text,accent)){self.hint.painted.set(None);InvalidateRect(self.editor,null(),0);}
+            if self.hint.ink.replace(Some((text,accent,field)))!=Some((text,accent,field)){self.hint.painted.set(None);InvalidateRect(self.editor,null(),0);}
             let previous=self.style.get();
             if previous!=state {
                 if previous.0!=field{SendMessageW(self.editor,EM_SETBKGNDCOLOR,0,field as _);}
@@ -546,15 +546,22 @@ impl Controls{
 pub(crate) fn control_action(id:u16)->Option<&'static str>{
     match id{PASTE=>Some("attach"),OPEN=>Some("image"),REMOVE=>Some("detach"),CHANGE_SIZE=>Some("image-size"),_=>None}
 }
+pub(crate) fn note_saved(ui:&Ui,row:&[String]){
+    // This exact native document was just compared or written successfully.
+    // EM_SETMODIFY preserves its undo history, selection and inline objects.
+    let editor=&ui.images;
+    editor.document.replace(Some(NoteDocument::new(ui,row,editor.editor)));
+    unsafe{SendMessageW(editor.editor,EM_SETMODIFY_,0,0);}
+}
+pub(crate) fn saved_note_is_loaded(ui:&Ui,row:&[String])->bool{
+    let editor=&ui.images;
+    !editor.modified() && editor.document.borrow().as_ref()==Some(&NoteDocument::new(ui,row,editor.editor))
+}
 pub(crate) fn load_note(ui:&Ui,row:&[String])->Result<(),String>{
     let editor=&ui.images;
+    let hidden=unsafe{GetWindowLongW(editor.editor,GWL_STYLE) as u32&WS_VISIBLE==0};
+    if hidden && saved_note_is_loaded(ui,row){return Ok(())}
     let key=NoteDocument::new(ui,row,editor.editor);
-    // A page switch hides this particular RichEdit, leaving its text, OLE
-    // objects, selection and undo state intact. A changed note/profile/theme
-    // or a native edit always reconstructs the document from saved data.
-    let reuse=unsafe{GetWindowLongW(editor.editor,GWL_STYLE) as u32&WS_VISIBLE==0
-        && SendMessageW(editor.editor,EM_GETMODIFY_,0,0)==0};
-    if reuse && editor.document.borrow().as_ref()==Some(&key){return Ok(())}
     editor.load_row(ui,row)?;
     editor.document.replace(Some(key));
     Ok(())
@@ -764,11 +771,33 @@ unsafe extern "system" fn note_proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM,sub:usize
     }
     result
 }
+// Preserve the pasted hue when possible. TOM applies the adjustment to the
+// visible run only, so saved RTF retains the authored color.
+fn readable_ink(ink:u32,background:u32)->u32{
+    fn luminance(rgb:u32)->f32{
+        let linear=|shift:u32|{
+            let v=((rgb>>shift)&255)as f32/255.0;
+            if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}
+        };
+        0.2126*linear(0)+0.7152*linear(8)+0.0722*linear(16)
+    }
+    let bg=luminance(background);
+    let contrast=|rgb|{let fg=luminance(rgb);(bg.max(fg)+0.05)/(bg.min(fg)+0.05)};
+    if contrast(ink)>=4.5{return ink}
+    let endpoint=if contrast(0xffffff)>contrast(0){0xffffff}else{0};
+    let (mut lo,mut hi)=(0,255);
+    while hi-lo>1{
+        let mid=(lo+hi)/2;
+        if contrast(crate::chrome::mix(ink,endpoint,mid))>=4.5{hi=mid}else{lo=mid}
+    }
+    crate::chrome::mix(ink,endpoint,hi)
+}
+
 // RichEdit resolves automatic ink to the Windows system text color, even on
 // an explicitly dark background. TOM's temporary formatting changes only the
 // display. Streaming, copying, undo and the user's authored colors stay native.
 unsafe fn paint_note_ink(h:HWND,state:&NoteHint){
-    let Some((text,link))=state.ink.get()else{return};
+    let Some((text,link,field))=state.ink.get()else{return};
     let mut client=RECT::default();GetClientRect(h,&mut client);
     let index=|x,y|{let point=windows_sys::Win32::Foundation::POINT{x,y};SendMessageW(h,0xd7,0,&point as *const _ as _)as i32}; // RichEdit EM_CHARFROMPOS
     let start=index(1,1).max(0);let visible_end=index((client.right-1).max(1),(client.bottom-1).max(1)).saturating_add(1);
@@ -795,10 +824,19 @@ unsafe fn paint_note_ink(h:HWND,state:&NoteHint){
         if range.SetRange(cp,cp).is_err()||range.EndOf(tomCharFormat.0,tomExtend.0).is_err(){break}
         let next=range.GetEnd().unwrap_or(cp).min(end);if next<=cp{break}
         if range.SetRange(cp,next).is_err(){break}
-        if let Ok(font)=range.GetFont(){if font.GetForeColor()==Ok(tomAutoColor.0){
-            let is_link=font.cast::<ITextFont2>().and_then(|v|v.GetLinkType()).is_ok_and(|kind|kind!=tomNoLink.0);
-            if font.Reset(tomApplyTmp).is_ok(){let _=font.SetForeColor(if is_link{link}else{text}as i32);let _=font.Reset(tomApplyNow);}
-        }}
+        if let Ok(font)=range.GetFont(){
+            if let Ok(authored)=font.GetForeColor(){
+                let background=font.GetBackColor().ok().filter(|&c|c>=0 && c<=0xffffff).map_or(field,|c|c as u32);
+                let color=if authored==tomAutoColor.0{
+                    let is_link=font.cast::<ITextFont2>().and_then(|v|v.GetLinkType()).is_ok_and(|kind|kind!=tomNoLink.0);
+                    Some(if is_link{link}else{text})
+                }else if (0..=0xffffff).contains(&authored){Some(authored as u32)}else{None};
+                if let Some(color)=color{
+                    let display=readable_ink(color,background);
+                    if font.Reset(tomApplyTmp).is_ok(){let _=font.SetForeColor(display as i32);let _=font.Reset(tomApplyNow);}
+                }
+            }
+        }
         cp=next;
     }
     if suspended{let _=doc.Undo(tomResume.0);}
@@ -904,7 +942,7 @@ mod tests{
             let parent=CreateWindowExW(0,wide("STATIC").as_ptr(),wide("Note color test").as_ptr(),WS_POPUP,0,0,450,300,null_mut(),null_mut(),null_mut(),null());
             let mut ui=Ui::new(windows::Win32::Foundation::HWND(parent),std::env::temp_dir().join(format!("Buddy-note-colors-{}",std::process::id())),true).unwrap();
             let note=["map","Coastal trail guide","Map palette\n\nSea glass marks the trail. Navy is for place names.\nBase map: https://www.openstreetmap.org","1","1","","1"].map(str::to_owned);
-            let rtf=r"{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}{\colortbl ;\red0\green105\blue109;}\f0\fs20 {\b\fs30\cf1 Map palette}\par\par Sea glass marks the trail. Navy is for place names.\par Base map: https://www.openstreetmap.org\par}";
+            let rtf=r"{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}{\colortbl ;\red0\green105\blue109;\red0\green0\blue0;}\f0\fs20 {\b\fs30\cf1 Map palette}\par\par Sea glass marks the trail. Navy is for place names.\par {\cf1\highlight2 Base map:} https://www.openstreetmap.org\par}";
             let dark=(0x181212,0x232020,0xf6f1f4,0xce9500);let light=(0xffffff,0xffffff,0x291809,0xaa5500);
             let area=crate::chrome::rect(0,0,420,230);
             let verify=|edit:&Controls,palette:crate::chrome::Colors,css:i32|{
@@ -918,11 +956,18 @@ mod tests{
                         if pixels[at].abs_diff(c[2])<36&&pixels[at+1].abs_diff(c[1])<36&&pixels[at+2].abs_diff(c[0])<36{count+=1;}
                     }}count
                 };
-                assert!(ink_in_run(0,0x6d6900)>25,"custom heading ink");
+                let heading=readable_ink(0x6d6900,crate::chrome::control(palette));
+                if palette==dark{assert_ne!(heading,0x6d6900);}
+                assert!(ink_in_run(0,heading)>25,"readable custom heading ink");
                 let count=ink_in_run(13,palette.2);assert!(count>20,"{css}px body must paint with theme ink {:#x}, got {count} pixels",palette.2);
                 let doc:ITextDocument=interface(edit.editor).unwrap().cast().unwrap();let font=doc.Range(13,14).unwrap().GetFont().unwrap();
                 assert_eq!(font.GetForeColor().unwrap(),tomAutoColor.0,"stored body color is automatic");
                 assert_eq!(doc.Range(0,1).unwrap().GetFont().unwrap().GetForeColor().unwrap(),0x6d6900,"preserve explicit heading color");
+                let marked=note[2].find("Base map:").unwrap();
+                let highlighted=doc.Range(marked as i32,marked as i32+1).unwrap().GetFont().unwrap();
+                assert_eq!(highlighted.GetBackColor().unwrap(),0,"preserve explicit black highlight");
+                assert_eq!(highlighted.GetForeColor().unwrap(),0x6d6900,"preserve highlighted authored ink");
+                assert!(ink_in_run(marked,readable_ink(0x6d6900,0))>10,"adapt highlighted ink to its actual background");
                 let saved=edit.format().unwrap().unwrap();assert!(!saved.contains(r"\red244\green241\blue246")&&!saved.contains(r"\red9\green24\blue41"));saved
             };
             for css in [10,13]{

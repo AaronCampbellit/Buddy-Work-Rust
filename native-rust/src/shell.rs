@@ -76,24 +76,6 @@ pub fn palette(ui:&Ui)->(u32,u32,u32,u32){
     }
 }
 pub const MOTION_TIMER:usize=9;
-pub const NEXT_MOTION_FRAME:u32=WM_APP+47;
-thread_local!{static FRAME_QUEUED:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
-pub fn take_motion_frame()->bool{
-    // GetMessage dispatches posted messages ahead of hardware input. Leave
-    // queued mouse and keyboard events to the dispatcher before another draw.
-    FRAME_QUEUED.replace(false) && !motion_input_waiting()
-}
-fn motion_input_waiting()->bool{unsafe{GetQueueStatus(QS_INPUT)>>16!=0}}
-pub unsafe fn after_motion_present(hwnd:HWND){
-    // The compositor has already paced this frame. Give the message loop a
-    // chance to dispatch input, then start the next draw without another
-    // low-priority timer interval. Use the regular timer if DWM did not wait.
-    let start=Instant::now();
-    crate::motion_surface::synchronize_frame(hwnd);
-    if start.elapsed()>=Duration::from_millis(4) && !FRAME_QUEUED.get() && !motion_input_waiting(){
-        FRAME_QUEUED.set(PostMessageW(hwnd,NEXT_MOTION_FRAME,0,0)!=0);
-    }
-}
 const GRACE:Duration=Duration::from_millis(300);
 const REOPEN_DELAY:Duration=Duration::from_millis(1_200);
 
@@ -141,6 +123,7 @@ pub fn position(ui:&mut Ui){
     let monitor=unsafe{MonitorFromPoint(center,MONITOR_DEFAULTTONEAREST)};
     let (mut x_dpi,mut y_dpi)=(96u32,96u32);
     if unsafe{GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&mut x_dpi,&mut y_dpi)}<0{x_dpi=dpi(ui.hwnd.0)}
+    ui.monitor_dpi=x_dpi.max(96);
     ui.zoom=crate::ui::slider::interface_scale(ui);
     let placement=match core::setting(ui,"position","top-center"){
         "top-left"=>island::Placement::Left,"top-right"=>island::Placement::Right,_=>island::Placement::Center
@@ -166,6 +149,9 @@ pub fn position(ui:&mut Ui){
 }
 pub const COMMIT_PAGE:u32=WM_APP+27;
 pub const OPEN_WIDGET_NOTE:u32=WM_APP+28;
+pub const FIRST_NOTE_PULSE:u32=WM_APP+29;
+thread_local!{static FIRST_NOTE:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
+pub fn take_first_note_pulse()->bool{FIRST_NOTE.take()}
 
 pub fn finish_navigation(ui:&mut Ui){
     if island::frame().animating || !crate::workspace_masked(){return}
@@ -253,7 +239,7 @@ fn change(ui:&mut Ui,open:bool,explicit:bool){
     if !open && ui.dirty_note && ui.page=="notes"{
         if let Err(reason)=core::save_note(ui){ui.status(&reason);return}
     }
-    if !open{ui.pending_page=None;ui.pending_widget_note=None;crate::note_preview::clear();}
+    if !open{ui.pending_page=None;ui.pending_widget_note=None;crate::note_preview::dismiss();}
     if !open && explicit{
         INTERACTION.with(|i|{let mut i=i.borrow_mut();i.pinned=false;i.hover_blocked_until=Some(Instant::now()+REOPEN_DELAY);});
     }
@@ -278,6 +264,7 @@ fn change(ui:&mut Ui,open:bool,explicit:bool){
         if restore_home{ui.navigate("home");}
         if !ui.isolated && !ui.paused && ui.page=="home"{let _=crate::workspace::open_fresh(ui);}
     }
+    FIRST_NOTE.set(false);
     island::request(open,reduce_motion(ui));
     if frame.expanded!=open || frame.animating {
         // The live workspace already occupies its expanded bounds on both legs
@@ -286,11 +273,11 @@ fn change(ui:&mut Ui,open:bool,explicit:bool){
         if moving && !frame.animating && (!open || ui.pending_widget_note.is_some()){
             // Closing already has the expanded workspace laid out. For a pinned
             // note, its destination is prepared after the first moving frame.
-            crate::mask_workspace_for_animation(ui.hwnd.0,true);
+            if open{crate::begin_compact_preview();}else{crate::mask_workspace_for_animation(ui.hwnd.0,true);}
             if open{
                 // The compact island is already on screen. Count time spent
                 // taking its card away toward the first visible movement.
-                island::first_frame_presented();
+                island::first_frame_presented();FIRST_NOTE.set(true);
                 side_widgets::sync(ui);
                 island::sample();
             }
@@ -301,8 +288,8 @@ fn change(ui:&mut Ui,open:bool,explicit:bool){
     unsafe{
         if open{SetTimer(ui.hwnd.0,2,50,None);}else{KillTimer(ui.hwnd.0,2);}
         if island::needs_tick(){SetTimer(ui.hwnd.0,MOTION_TIMER,15,None);}else{KillTimer(ui.hwnd.0,MOTION_TIMER);}
-        ShowWindow(ui.hwnd.0,SW_SHOWNOACTIVATE);
-        if open && explicit{SetForegroundWindow(ui.hwnd.0);}
+        if IsWindowVisible(ui.hwnd.0)==0{ShowWindow(ui.hwnd.0,SW_SHOWNOACTIVATE);}
+        if open && explicit && GetForegroundWindow()!=ui.hwnd.0{SetForegroundWindow(ui.hwnd.0);}
     }
 }
 pub fn expand(ui:&mut Ui,value:bool){change(ui,value,true);}

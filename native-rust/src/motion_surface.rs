@@ -5,6 +5,7 @@ use super::*;
 thread_local! {
     static SURFACE: RefCell<Option<Surface>> = const { RefCell::new(None) };
     static LAYERED: Cell<HWND> = const { Cell::new(null_mut()) };
+    static PRESENTED_NOTE: Cell<HWND> = const { Cell::new(null_mut()) };
     static COMPOSITED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -63,12 +64,16 @@ impl Surface {
     unsafe fn draw(&mut self, hwnd: HWND, frame: &island::Frame) {
         let b = &self.bitmap;
         let pixel_count = b.width as usize * b.height as usize;
-        GdiFlush();
-        std::slice::from_raw_parts_mut(self.pixels, pixel_count).fill(0);
+        // Both paint paths fill the whole body. The final alpha pass clears
+        // everything outside it, including pixels left from a larger frame.
         if frame.animating || workspace_masked() {
             read_ui(|ui| ui.paint_surface(b.dc));
             composite_workspace(hwnd, b.dc, frame);
-            print_children(hwnd, b.dc, Some(false));
+            if frame.animating || frame.expanded{
+                // The painted toolbar and its live HWNDs consume the same
+                // geometry. Avoid a synchronous WM_PRINT cascade per frame.
+                read_ui(|ui|ui.paint_motion_tools(b.dc,frame));
+            }else{print_children(hwnd,b.dc,Some(false));}
         } else {
             // The live controls already have their endpoint bounds and content.
             // A slow first navigation may have presented only the compact frame.
@@ -122,16 +127,6 @@ pub(super) fn bitmap_allocated() -> bool {
 #[link(name="dwmapi")]
 extern "system" { fn DwmFlush()->i32; }
 
-/// A layered-window update and its new hit region have both been submitted.
-/// Let DWM present them before the timer can replace this displayed shape.
-pub(super) unsafe fn synchronize_frame(hwnd: HWND) {
-    if IsWindowVisible(hwnd) != 0 {
-        // Composition may be unavailable on a remote or private desktop. The
-        // ordinary island timer and region remain usable when DwmFlush fails.
-        DwmFlush();
-    }
-}
-
 pub(super) struct Handoff(HWND);
 impl Drop for Handoff {
     fn drop(&mut self) { unsafe {
@@ -148,11 +143,24 @@ unsafe fn settled_surface(hwnd: HWND, frame: &island::Frame) -> Option<Surface> 
 
 pub(super) unsafe fn cover_frame(hwnd: HWND, frame: &island::Frame) -> Option<Handoff> {
     if IsWindowVisible(hwnd)==0 { return None; }
+    if PRESENTED_NOTE.replace(null_mut())==hwnd && frame.expanded && !frame.animating
+        && read_ui(|ui|note_preview::can_cover_live_note(ui))==Some(true){
+        // The last atomic upload was already the full, current pinned note.
+        // Keep its exact pixels over the switch to the normal HWND surface.
+        let mut r=RECT::default();GetClientRect(hwnd,&mut r);
+        let prior=SURFACE.with(|slot|slot.borrow_mut().take());
+        if let Some(surface)=prior.filter(|s|(s.bitmap.width,s.bitmap.height)==(r.right,r.bottom)){
+            return cover_surface(hwnd,&surface);
+        }
+    }
     cover_staged(hwnd,frame)
 }
 
 pub(super) unsafe fn cover_staged(hwnd: HWND, frame: &island::Frame) -> Option<Handoff> {
     let surface=settled_surface(hwnd,frame)?;
+    cover_surface(hwnd,&surface)
+}
+unsafe fn cover_surface(hwnd:HWND,surface:&Surface)->Option<Handoff>{
     {
         let mut window=RECT::default();
         if GetWindowRect(hwnd,&mut window)==0 { return None; }
@@ -175,7 +183,7 @@ pub(super) unsafe fn cover_staged(hwnd: HWND, frame: &island::Frame) -> Option<H
 
 pub(super) unsafe fn end(hwnd: HWND) {
     if !active(hwnd) { return; }
-    LAYERED.set(null_mut());
+    LAYERED.set(null_mut());PRESENTED_NOTE.set(null_mut());
     let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
     SetWindowLongW(hwnd, GWL_EXSTYLE, ((style & !WS_EX_LAYERED) | COMPOSITED.get()) as _);
     SURFACE.with(|s| s.borrow_mut().take());
@@ -184,7 +192,8 @@ pub(super) unsafe fn end(hwnd: HWND) {
 pub(super) unsafe fn present(hwnd: HWND, frame: &island::Frame) -> bool {
     let Some(mut surface) = take_client_surface(hwnd) else { return false; };
     surface.draw(hwnd, frame);
-    if !active(hwnd) {
+    let starting=!active(hwnd);
+    if starting {
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         if style & WS_EX_LAYERED != 0 { return false; }
         let layered = (style & !WS_EX_COMPOSITED) | WS_EX_LAYERED;
@@ -204,6 +213,14 @@ pub(super) unsafe fn present(hwnd: HWND, frame: &island::Frame) -> bool {
     let ok = UpdateLayeredWindow(hwnd, null_mut(), null(), &size, surface.bitmap.dc,
                                  &origin, 0, &alpha, ULW_ALPHA) != 0;
     SURFACE.with(|s| *s.borrow_mut() = Some(surface));
+    PRESENTED_NOTE.set(if ok && frame.expanded && !frame.animating && note_preview::active(){hwnd}else{null_mut()});
+    if ok && starting {
+        // Release the previous endpoint's Win32 region after the first atomic
+        // alpha upload. Per-pixel layered windows pass transparent clicks
+        // through and clip their own drawing. Applying a second GDI region on
+        // every frame would commit two different silhouettes to DWM.
+        SetWindowRgn(hwnd,null_mut(),0);
+    }
     if !ok { end(hwnd); }
     ok
 }

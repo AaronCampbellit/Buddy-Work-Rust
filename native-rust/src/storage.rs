@@ -16,6 +16,8 @@ pub struct Records {
     collections: Collections,
     #[serde(skip, default = "next_revision")]
     preview_revision: u64,
+    #[serde(skip, default = "next_revision")]
+    clipboard_revision: u64,
 }
 
 fn next_revision() -> u64 {
@@ -25,7 +27,7 @@ fn next_revision() -> u64 {
 
 impl Default for Records {
     fn default() -> Self {
-        Self { collections: Collections::new(), preview_revision: next_revision() }
+        Self { collections: Collections::new(), preview_revision: next_revision(), clipboard_revision: next_revision() }
     }
 }
 
@@ -42,7 +44,10 @@ impl Records {
     pub(crate) fn new() -> Self { Self::default() }
     pub(crate) fn preview_revision(&self) -> u64 { self.preview_revision }
 
+    pub(crate) fn clipboard_revision(&self) -> u64 { self.clipboard_revision }
+
     fn will_mutate(&mut self, key: &str) {
+        if matches!(key,"clipboard"|"clipboard_widget") { self.clipboard_revision=next_revision(); }
         if matches!(key, "notes" | "settings") || key.starts_with("note-format/") || key.starts_with("note-image-positions/") {
             self.preview_revision = next_revision();
         }

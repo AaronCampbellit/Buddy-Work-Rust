@@ -13,6 +13,7 @@ use windows_sys::Win32::{
 use paint::{Symbol, Picture};
 
 const VIEW:u16=2200;
+const INACTIVE_VIEW:isize=2199;
 const GRID:u16=2201;
 const QUERY:u16=2202;
 const FILTER:u16=2203;
@@ -61,7 +62,7 @@ fn local_stamp(value:&str,date:bool)->String{
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone,PartialEq)]
 struct Card{
     section:&'static str, index:usize, title:String, kind:String, meta:String, stamp:String,
     image:String, icon:Symbol, flags:u8, pinned:bool, available:bool, stored:bool,
@@ -114,6 +115,7 @@ impl Card{
 }
 
 struct State{
+    clipboard_revision:Cell<u64>,
     view:Cell<HWND>,grid:Cell<HWND>,page:Cell<&'static str>,scale:Cell<f32>,colors:Cell<chrome::Colors>,fonts:Cell<[HFONT;4]>,
     filter:Cell<usize>,query:RefCell<String>,form:Cell<bool>,typed_path:Cell<bool>,app:Cell<bool>,counts:Cell<[usize;6]>,
     cards:RefCell<Vec<Card>>,slots:Cell<usize>,first:Cell<usize>,scroll:Cell<i32>,suppress:Cell<bool>,dirty:Cell<bool>,
@@ -142,7 +144,7 @@ impl State{
     }
     fn set_enabled(&self,id:u16,enabled:bool){unsafe{EnableWindow(self.hwnd(id),enabled as _);}}
     fn set_cue(&self,id:u16,cue:&str){unsafe{SendMessageW(self.hwnd(id),0x1501,1,wide(cue).as_ptr()as _);}}
-    fn reload(&self,ui:&Ui){
+    fn reload(&self,ui:&Ui)->bool{
         let page=self.page.get();let sections:&[&'static str]=if shelf(page){&["files","quick"]}else if page=="clipboard"{&["clipboard"]}else{&["downloads"]};
         let query=self.query.borrow().trim().to_lowercase();let mut counts=[0;6];let mut cards=Vec::new();let mut can_clear=false;let mut active=0;
         for &section in sections{
@@ -157,9 +159,19 @@ impl State{
                 cards.push(card);
             }
         }
-        self.can_clear.set(if page=="clipboard"{can_clear}else{counts[0]>0});
+        let can_clear=if page=="clipboard"{can_clear}else{counts[0]>0};
         if page=="clipboard"{counts[0]=ui.records.get("clipboard").map_or(0,Vec::len);}
-        self.download_counts.set((active,counts[0].saturating_sub(active)));self.counts.set(counts);self.cards.replace(cards);self.dirty.set(false);self.bindings_dirty.set(true);
+        let downloads=(active,counts[0].saturating_sub(active));
+        let previous_clear=self.can_clear.replace(can_clear);
+        let previous_downloads=self.download_counts.replace(downloads);
+        let previous_counts=self.counts.replace(counts);
+        self.dirty.set(false);
+        if *self.cards.borrow()==cards{
+            return previous_clear!=can_clear || previous_downloads!=downloads || previous_counts!=counts;
+        }
+        self.cards.replace(cards);
+        self.bindings_dirty.set(true);
+        true
     }
     fn layout(&self){
         let r=client(self.view.get());let w=self.dp(r.right);let page=self.page.get();let q=!self.query.borrow().is_empty();
@@ -170,7 +182,7 @@ impl State{
         let labels:&[&str]=if page=="clipboard"{&CLIP_FILTERS}else{&SHELF_FILTERS};
         for (i,name) in labels.iter().enumerate(){changed_text(self.hwnd(FILTER+i as u16),name)}
         changed_text(self.hwnd(CLEAR),if page=="clipboard"{"Clear unpinned"}else{"Clear history"});
-        changed_text(self.hwnd(TOGGLE),if self.form.get(){"Done"}else{"Add app / link"});
+        if shelf(page){changed_text(self.hwnd(TOGGLE),if self.form.get(){"Done"}else{"Add app / link"});}
         let mut top;
         if page=="clipboard"{
             let widths=[47,54,58,66];let group:i32=widths.iter().sum::<i32>()+3*3;
@@ -245,7 +257,8 @@ impl State{
         let scroll=self.scroll.get().clamp(0,self.limit.get());self.scroll.set(scroll);
         set_range(content,scroll);
         let first_row=(scroll-5).max(0)/(ht+gap);let first=first_row as usize*columns;
-        let rows_visible=(height+ht+gap*2)/(ht+gap)+1;
+        let last_row=(scroll+height-5).max(0)/(ht+gap);
+        let rows_visible=last_row-first_row+1;
         let limit=count.saturating_sub(first).min(rows_visible as usize*columns).min(MAX_SLOTS);
         let old_first=self.first.replace(first);let old_limit=self.rendered.replace(limit);
         let bindings=self.bindings_dirty.replace(false)||first!=old_first||limit!=old_limit;
@@ -260,10 +273,13 @@ impl State{
             let control=(focused_id-i32::from(FIRST_CARD))as usize;
             Some((old_first+control/STRIDE,control%STRIDE))
         }else{None};
+        // The Files / Quick Access grid is also used for Downloads, whose
+        // cards have two actions. Clipboard image cards have four.
+        let max_actions=if self.page.get()=="clipboard"{4}else{2};
         for slot in self.slots.get()..limit{
             let id=FIRST_CARD+(slot*STRIDE)as u16;
             // Overlaid actions precede the full-size button in z-order.
-            for j in 1..STRIDE{self.create(grid,id+j as u16,"Item action",false);}
+            for j in 1..=max_actions{self.create(grid,id+j as u16,"Item action",false);}
             self.create(grid,id,"Open item",false);
         }
         self.slots.set(self.slots.get().max(limit));
@@ -272,7 +288,7 @@ impl State{
         let mut place=|id,x,y,w,h|moves.push((self.hwnd(id),self.area(x,y,w,h)));
         for slot in 0..self.slots.get(){
             let id=FIRST_CARD+(slot*STRIDE)as u16;
-            if slot>=limit{for j in 0..STRIDE{let h=self.hwnd(id+j as u16);if on(h){show(h,false)}}continue}
+            if slot>=limit{for j in 0..=max_actions{let h=self.hwnd(id+j as u16);if on(h){show(h,false)}}continue}
             let index=first+slot;let entry=&cards[index];let col=(index%columns)as i32;
             let x=2+col*gap+cell_width*col/columns as i32;
             let cw=cell_width*(col+1)/columns as i32-cell_width*col/columns as i32;
@@ -284,7 +300,7 @@ impl State{
                 changed_text(self.hwnd(id),&format!("{action} {}",entry.title.chars().take(80).collect::<String>()));
             }
             let actions=entry.actions();
-            for j in 1..STRIDE{
+            for j in 1..=max_actions{
                 let aid=id+j as u16;let Some((key,_,desc))=actions.get(j-1)else{if bindings{show(self.hwnd(aid),false);}continue};
                 let (ax,ay,aw,ah)=match entry.section{
                     "clipboard"=>(x+cw-5-((actions.len()+1-j)as i32)*25,y+ht-29,24,24),
@@ -351,7 +367,7 @@ impl State{
 pub(super) struct WorkspacesPage{state:Box<State>}
 impl WorkspacesPage{
     fn new(ui:&Ui)->Self{
-        let state=Box::new(State{view:Cell::new(null_mut()),grid:Cell::new(null_mut()),page:Cell::new(""),scale:Cell::new(ui.scale()),
+        let state=Box::new(State{clipboard_revision:Cell::new(0),view:Cell::new(null_mut()),grid:Cell::new(null_mut()),page:Cell::new(""),scale:Cell::new(ui.scale()),
             colors:Cell::new(ui.appearance),fonts:Cell::new([ui.fonts[0],ui.fonts[1],ui.fonts[3],ui.fonts[4]]),
             filter:Default::default(),query:Default::default(),form:Default::default(),typed_path:Default::default(),app:Cell::new(true),
             counts:Default::default(),cards:Default::default(),slots:Default::default(),first:Default::default(),scroll:Default::default(),dirty:Cell::new(true),
@@ -365,8 +381,11 @@ impl WorkspacesPage{
         let specs=[(QUERY,"Search"),(FILTER,"All"),(FILTER+1,"Text"),(FILTER+2,"Links"),(FILTER+3,"Images"),(FILTER+4,"Apps"),(FILTER+5,"Links"),
             (EXTRA_FILTERS,"More filters"),(CLEAR,"Clear history"),(TOGGLE,"Add app / link"),(DOWNLOADS,"Downloads"),(FILES,"Add files"),(FOLDER,"Add folder"),
             (CHOOSE,"Choose app"),(NAME,""),(TARGET,""),(KIND,"Choose type"),(ADD,"Add"),(CLEAR_QUERY,"Clear search")];
-        for (id,name) in specs{let h=state.create(view,id,name,matches!(id,QUERY|NAME|TARGET));show(h,false);}
-        state.set_cue(NAME,"Project wiki");state.set_cue(TARGET,r"C:\Path\App.exe");
+        for (id,name) in specs{
+            if ui.page=="clipboard" && id>FILTER+3 && id!=CLEAR && id!=CLEAR_QUERY{continue}
+            let h=state.create(view,id,name,matches!(id,QUERY|NAME|TARGET));show(h,false);
+        }
+        if ui.page!="clipboard"{state.set_cue(NAME,"Project wiki");state.set_cue(TARGET,r"C:\Path\App.exe");}
         let grid=add(view,"STATIC","Items",GRID,WS_VSCROLL|WS_CLIPCHILDREN,WS_EX_CONTROLPARENT,ui.fonts[0]);
         state.grid.set(grid);unsafe{SetWindowSubclass(grid,Some(view_proc),1,ptr);}
         Self{state}
@@ -374,6 +393,9 @@ impl WorkspacesPage{
 }
 
 impl Ui{
+    fn active_card_view(&self)->Option<&WorkspacesPage>{
+        self.workspaces_page[usize::from(self.page=="clipboard")].get()
+    }
     pub(crate) fn markup_glyph(dc:HDC,x:i32,y:i32,side:i32,command:usize,color:u32,background:u32){
         use Symbol::*;
         let icon=match command{100=>Pointer,101=>Pencil,102=>Arrow,103=>Square,104=>Circle,105=>Type,106=>Highlight,107=>Redact,
@@ -382,33 +404,52 @@ impl Ui{
         paint::symbol(dc,x,y,side,icon,color,background);
     }
     pub(super) fn layout_workspaces(&self,visible:bool,r:RECT){
-        if !visible{
-            if let Some(widget)=self.workspaces_page.get(){
-                let state=&widget.state;if on(state.view.get()){show(state.view.get(),false);state.pictures.borrow_mut().clear();state.dirty.set(true);}
+        // Clipboard has a separate native grid, so returning to it can show
+        // its accessible card controls and decoded thumbnails in one operation.
+        let active=usize::from(self.page=="clipboard");
+        for (index,slot) in self.workspaces_page.iter().enumerate(){
+            if visible && index==active{continue}
+            if let Some(widget)=slot.get(){
+                let state=&widget.state;let hwnd=state.view.get();
+                if on(hwnd){
+                    show(hwnd,false);
+                    unsafe{SetWindowLongPtrW(hwnd,GWLP_ID,INACTIVE_VIEW);}
+                    if index==0{state.pictures.borrow_mut().clear();state.dirty.set(true);}
+                }
             }
-            return
         }
-        let w=self.workspaces_page.get_or_init(||WorkspacesPage::new(self));let s=&w.state;
+        if !visible{return}
+        let w=self.workspaces_page[active].get_or_init(||WorkspacesPage::new(self));let s=&w.state;
+        if unsafe{GetDlgCtrlID(s.view.get())}!=i32::from(VIEW){unsafe{SetWindowLongPtrW(s.view.get(),GWLP_ID,VIEW as isize);}}
         let new_page=s.page.replace(self.page)!=self.page;
-        let mut changed=s.dirty.get();
+        if self.page=="clipboard" && s.clipboard_revision.replace(self.records.clipboard_revision())!=self.records.clipboard_revision(){s.dirty.set(true);}
+        let mut changed=false;
         if new_page{
-            s.suppress.set(true);label(s.hwnd(QUERY),"");label(s.hwnd(NAME),"");label(s.hwnd(TARGET),"");s.suppress.set(false);
+            s.suppress.set(true);label(s.hwnd(QUERY),"");
+            if self.page!="clipboard"{label(s.hwnd(NAME),"");label(s.hwnd(TARGET),"");}
+            s.suppress.set(false);
             s.set_cue(QUERY,if self.page=="clipboard"{"Search local history"}else{"Search items"});
             s.query.borrow_mut().clear();s.filter.set(0);s.reset_scroll();s.form.set(false);s.typed_path.set(false);s.app.set(true);s.highlight.set(None);
             s.pictures.borrow_mut().clear();changed=true;
         }
         let fonts=[self.fonts[0],self.fonts[1],self.fonts[3],self.fonts[4]];
-        if s.fonts.replace(fonts)!=fonts{for id in [QUERY,NAME,TARGET]{unsafe{SendMessageW(s.hwnd(id),WM_SETFONT,fonts[2]as _,0);}}changed=true}
+        if s.fonts.replace(fonts)!=fonts{for id in [QUERY,NAME,TARGET]{let h=s.hwnd(id);if !h.is_null(){unsafe{SendMessageW(h,WM_SETFONT,fonts[2]as _,0);}}}changed=true}
         changed|=s.scale.replace(self.scale())!=self.scale()||s.colors.get()!=self.appearance;s.colors.set(self.appearance);
         let h=s.view.get();let mut old=RECT::default();unsafe{GetWindowRect(h,&mut old);let mut points=[POINT{x:old.left,y:old.top},POINT{x:old.right,y:old.bottom}];MapWindowPoints(null_mut(),self.hwnd.0,points.as_mut_ptr(),2);old=RECT{left:points[0].x,top:points[0].y,right:points[1].x,bottom:points[1].y};}
-        if (old.left,old.top,old.right,old.bottom)!=(r.left,r.top,r.right,r.bottom)||!on(h){unsafe{SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_NOZORDER|SWP_SHOWWINDOW);}changed=true}
-        if changed{
-            if new_page||s.dirty.get(){s.reload(self)}
-            s.layout();s.initialize_pictures(self);
-        }
+        if (old.left,old.top,old.right,old.bottom)!=(r.left,r.top,r.right,r.bottom){
+            unsafe{SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_NOZORDER|SWP_SHOWWINDOW);}
+            changed=true
+        }else{show(h,true);}
+        let refresh=new_page||s.dirty.get();
+        if refresh{changed|=s.reload(self);}
+        if changed{s.layout();}
+        // Linked files may change on disk while Buddy is showing another
+        // workspace. Refresh their thumbnails even if the card geometry and
+        // accessible labels still match the existing controls.
+        if changed || refresh{s.initialize_pictures(self);}
     }
     pub(crate) fn reveal_clipboard_card(&self,index:usize){
-        let Some(w)=self.workspaces_page.get()else{return};let s=&w.state;
+        let Some(w)=self.active_card_view()else{return};let s=&w.state;
         if s.page.get()!="clipboard"{return}
         s.suppress.set(true);label(s.hwnd(QUERY),"");s.suppress.set(false);
         s.query.borrow_mut().clear();s.filter.set(0);s.highlight.set(Some(index));s.reload(self);
@@ -417,9 +458,15 @@ impl Ui{
         unsafe{SetTimer(s.grid.get(),2,5000,None);}
     }
     pub(crate) fn refresh_workspaces(&self){
-        if let Some(w)=self.workspaces_page.get(){w.state.dirty.set(true);if w.state.page.get()==self.page&&handles(self.page)&&on(w.state.view.get()){
-            w.state.reload(self);w.state.layout();w.state.initialize_pictures(self);
-        }}
+        let Some(view)=self.active_card_view() else{return};
+        let state=&view.state;
+        if self.page=="clipboard" && state.clipboard_revision.get()==self.records.clipboard_revision(){return}
+        state.dirty.set(true);
+        if state.page.get()==self.page && handles(self.page) && on(state.view.get()){
+            if self.page=="clipboard"{state.clipboard_revision.set(self.records.clipboard_revision());}
+            if state.reload(self){state.layout();}
+            state.initialize_pictures(self);
+        }
     }
     fn dispatch_card(&mut self,section:&str,index:Option<usize>,action:&str)->bool{
         match workspace::card_action(self,section,index,action){
@@ -429,7 +476,7 @@ impl Ui{
     }
     pub(super) fn handle_workspaces(&mut self,id:u16,code:u16)->bool{
         if !(VIEW..2800).contains(&id){return false}
-        let Some(w)=self.workspaces_page.get()else{return true};let s=&w.state;
+        let Some(w)=self.active_card_view()else{return true};let s=&w.state;
         if !handles(self.page)||s.page.get()!=self.page||!on(s.view.get())||s.suppress.get(){return true}
         if id==RETURN{if s.pending.get(){s.initialize_pictures(self);}return true}
         if id==QUERY&&code==EN_CHANGE as u16{
@@ -494,7 +541,7 @@ impl Ui{
                     self.set_input(&target);self.set_detail(&title);
                 }
                 if self.dispatch_card(section,None,key){
-                    let s=&self.workspaces_page.get().unwrap().state;s.suppress.set(true);label(s.hwnd(QUERY),"");s.suppress.set(false);s.query.borrow_mut().clear();s.filter.set(0);s.reset_scroll();
+                    let s=&self.active_card_view().unwrap().state;s.suppress.set(true);label(s.hwnd(QUERY),"");s.suppress.set(false);s.query.borrow_mut().clear();s.filter.set(0);s.reset_scroll();
                     if matches!(id,CHOOSE|ADD){s.form.set(false);label(s.hwnd(NAME),"");label(s.hwnd(TARGET),"");s.app.set(true);}
                     s.reload(self);s.layout();
                 }

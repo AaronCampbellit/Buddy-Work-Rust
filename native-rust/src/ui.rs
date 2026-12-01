@@ -5,6 +5,7 @@ use windows_sys::Win32::{Foundation::HWND as Handle,Graphics::Gdi::*,UI::Windows
 use crate::{activity,chrome,core,devices,inline_images,storage,workspace};
 mod island_view;
 mod widgets_page;
+mod widget_picker;
 mod workspaces_page;
 mod notes_view;
 mod preferences;
@@ -153,7 +154,9 @@ pub struct Ui {
     title:Handle,input_label:Handle,detail_label:Handle,notice:Handle,more:Handle,more_go:Handle,compact:Handle,compact_tools:Handle,
     last_header:Option<HeaderText>,
     pub(crate) images:inline_images::Controls,
-    workspaces_page:std::cell::OnceCell<workspaces_page::WorkspacesPage>,
+    workspaces_page:[std::cell::OnceCell<workspaces_page::WorkspacesPage>;2],
+    card_selection:std::cell::Cell<(usize,Option<usize>)>,
+    card_detail:std::cell::RefCell<String>,
     note_controls:std::cell::OnceCell<notes_view::NoteControls>,
     preferences:std::cell::OnceCell<preferences::Preferences>,
     home_images:std::cell::OnceCell<Result<inline_images::Controls,String>>,
@@ -163,7 +166,7 @@ pub struct Ui {
     widgets_page:std::cell::OnceCell<WidgetsPage>,
     tab_order:std::cell::RefCell<Vec<Handle>>,
     tabs:Vec<Handle>,header:Vec<Handle>,collapse:Handle,resize:Handle,home_pick:Handle,home_note:Option<String>,search_box:Handle,
-    buttons:Vec<Handle>,fonts:Vec<HFONT>,pub(crate) appearance:(u32,u32,u32,u32),font_size:i32,pub(crate) zoom:i32,pub(crate) quitting:bool,
+    buttons:Vec<Handle>,fonts:Vec<HFONT>,pub(crate) appearance:(u32,u32,u32,u32),font_size:i32,pub(crate) monitor_dpi:u32,pub(crate) zoom:i32,pub(crate) quitting:bool,
 }
 impl Ui{
     // Front to back. The compact body paints behind its notification button.
@@ -218,18 +221,37 @@ impl Ui{
         Ok(Self{hwnd,profile,records,page:"home",isolated,pending_widget_note:None,pending_page:None,read_error,paused:false,expanded:isolated,collapsed_at:None,opened_by_hover:false,
             hidden_until:None,camera_check:Instant::now(),call_state:None,locked:false,suppressed:false,new_note:false,dirty_note:false,due_note:None,active_note:None,search:String::new(),note_ids:vec![],note_list_model:None,note_list,utility_list:list,
             last_removed:None,actions:vec![],navigation:PAGES.iter().map(|p|p.0).collect(),nav,list,input_box,detail_box,title,input_label,detail_label,notice,more,more_go,compact,compact_tools,buttons,
-            last_header:None,images,home_images:Default::default(),widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),preferences:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,zoom:100,quitting:false})
+            last_header:None,images,home_images:Default::default(),widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),card_selection:Default::default(),card_detail:Default::default(),preferences:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,monitor_dpi:crate::shell::dpi(hwnd.0),zoom:100,quitting:false})
     }
     fn widgets_page(&self)->&WidgetsPage{
-        self.widgets_page.get_or_init(||WidgetsPage::new(self.hwnd.0,self.fonts[0]))
+        self.widgets_page.get_or_init(||WidgetsPage::new(self.hwnd.0,self.fonts[0],[self.records.get("notes").is_some_and(|r|r.len()>64),self.records.get("clipboard").is_some_and(|r|r.len()>64)]))
     }
     pub fn input(&self)->String{window_text(self.input_box,32768)}
-    pub fn detail(&self)->String{if self.page=="notes"{self.images.body()}else{window_text(self.detail_box,256*1024)}}
+    fn uses_card_selection(&self)->bool{workspaces_page::handles(self.page) || matches!(self.page,"home"|"widgets")}
+    pub fn detail(&self)->String{
+        if self.uses_card_selection(){return self.card_detail.borrow().clone()}
+        if self.page=="notes"{self.images.body()}else{window_text(self.detail_box,256*1024)}
+    }
     pub fn set_input(&self,s:&str){label(self.input_box,s)}
-    pub fn set_detail(&self,s:&str){if self.page=="notes"{self.images.set_body(s)}else{label(self.detail_box,s)}}
-    pub fn selected(&self)->Option<usize>{let n=unsafe{SendMessageW(self.list,LB_GETCURSEL,0,0)};(n>=0).then_some(n as usize)}
-    pub fn select_row(&self,n:usize){unsafe{SendMessageW(self.list,LB_SETCURSEL,n,0);}}
+    pub fn set_detail(&self,s:&str){
+        if self.uses_card_selection(){s.clone_into(&mut self.card_detail.borrow_mut());return}
+        if self.page=="notes"{self.images.set_body(s)}else{label(self.detail_box,s)}
+    }
+    pub fn selected(&self)->Option<usize>{
+        if self.uses_card_selection(){return self.card_selection.get().1}
+        let n=unsafe{SendMessageW(self.list,LB_GETCURSEL,0,0)};
+        (n>=0).then_some(n as usize)
+    }
+    pub fn select_row(&self,n:usize){
+        if self.uses_card_selection(){
+            let (count,_)=self.card_selection.get();
+            self.card_selection.set((count,(n<count).then_some(n)));
+        }else{unsafe{SendMessageW(self.list,LB_SETCURSEL,n,0);}}
+    }
     pub fn set_rows(&self, rows: &[String]) {
+        // Card views expose each visible item as a native accessible control.
+        // Their actions only need a selection index in the backing collection.
+        if self.uses_card_selection(){self.card_selection.set((rows.len(),None));return}
         unsafe {
             // WM_SETREDRAW(TRUE) adds WS_VISIBLE. Background refreshes also use this
             // list while the current workspace is showing its own cards.

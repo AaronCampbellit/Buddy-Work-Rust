@@ -17,7 +17,9 @@ struct Preview{
     key:Option<u64>,
     job:Option<Job>,
     pixels:Option<Vec<u32>>,
-    active:Option<motion_surface::Surface>,
+    image:Option<motion_surface::Surface>,
+    closing:Option<(std::rc::Rc<WorkspaceBitmap>,EditorView)>,
+    showing:bool,
 }
 thread_local!{static PREVIEW:RefCell<Preview>=RefCell::new(Preview::default());}
 pub(super) fn clear(){PREVIEW.with(|s|{
@@ -25,7 +27,10 @@ pub(super) fn clear(){PREVIEW.with(|s|{
     if let Some(pixels)=state.pixels.as_mut(){pixels.fill(0);}
     *state=Preview::default();
 });}
-pub(super) fn active()->bool{PREVIEW.with(|s|s.borrow().active.is_some())}
+pub(super) fn active()->bool{PREVIEW.with(|s|s.borrow().showing)}
+// Releasing the on-screen preview is separate from invalidating its pixels.
+// A later open validates the document, palette, HWND and DPI fingerprint.
+pub(super) fn dismiss(){PREVIEW.with(|s|s.borrow_mut().showing=false);}
 
 fn dimensions(ui:&Ui)->Option<(i32,i32)>{
     let mut r=RECT::default();
@@ -131,7 +136,7 @@ pub(super) fn warm(ui:&Ui,id:&str){
     PREVIEW.with(|slot|{
         let mut state=slot.borrow_mut();
         state.poll();
-        if state.key==Some(key){return}
+        if state.key==Some(key) && closing_view_matches(ui,id,&state){return}
         if let Some(job)=&state.job{
             // Coalesce changes while an obsolete worker releases its HWNDs.
             job.canceled.store(true,Ordering::Release);state.key=None;return
@@ -149,8 +154,44 @@ pub(super) fn warm(ui:&Ui,id:&str){
     });
 }
 
+#[derive(PartialEq)]
+struct EditorView{scroll: (i32,i32),selection:(u32,u32)}
+fn current_view(ui:&Ui,id:&str)->Option<EditorView>{
+    if ui.page!="notes" || ui.active_note.as_deref()!=Some(id) || ui.dirty_note || ui.new_note || !ui.search.is_empty(){return None}
+    let row=core::widget_note(ui)?;
+    if row.first().map(String::as_str)!=Some(id) || ui.input()!=row[1] || !inline_images::saved_note_is_loaded(ui,row){return None}
+    let mut scroll=POINT::default();let mut from=0u32;let mut to=0u32;
+    unsafe{
+        SendMessageW(ui.images.editor,windows::Win32::UI::Controls::RichEdit::EM_GETSCROLLPOS,0,&mut scroll as *mut _ as _);
+        SendMessageW(ui.images.editor,0xb0,&mut from as *mut _ as usize,&mut to as *mut _ as isize); // EM_GETSEL
+    }
+    Some(EditorView{scroll:(scroll.x,scroll.y),selection:(from,to)})
+}
+fn closing_view_matches(ui:&Ui,id:&str,state:&Preview)->bool{
+    state.closing.as_ref().is_none_or(|(_,view)|current_view(ui,id).as_ref()==Some(view))
+}
+pub(super) fn can_cover_live_note(ui:&Ui)->bool{
+    let id=core::setting(ui,"noteWidget","");
+    let key=dimensions(ui).map(|(w,h)|fingerprint(ui,id,w,h));
+    PREVIEW.with(|slot|{let state=slot.borrow();state.closing.is_some() && key==state.key && closing_view_matches(ui,id,&state)})
+}
+
+// Closing already captures the real workspace for its fade. When it shows the
+// saved pinned document, retain that same bitmap so a quick reopen after an
+// edit never waits for an independent worker to reconstruct the OLE editor.
+pub(super) fn remember_closing(ui:&Ui,bitmap:&std::rc::Rc<WorkspaceBitmap>){
+    if ui.locked || ui.paused || ui.suppressed || ui.hidden_until.is_some() || ui.dirty_note || ui.new_note
+        || !ui.search.is_empty() || core::setting(ui,"widgets","on")!="on"{return}
+    let Some(row)=core::widget_note(ui)else{return};
+    let Some(view)=current_view(ui,&row[0])else{return};
+    let Some((width,height))=dimensions(ui)else{return};
+    if (width,height)!=(bitmap.width,bitmap.height){return}
+    let key=fingerprint(ui,&row[0],width,height);
+    PREVIEW.with(|slot|*slot.borrow_mut()=Preview{key:Some(key),closing:Some((bitmap.clone(),view)),..Preview::default()});
+}
+
 pub(super) fn validate(ui:&Ui){
-    if !active(){return}
+    if PREVIEW.with(|s|s.borrow().key.is_none()){return}
     let id=core::setting(ui,"noteWidget","");
     let key=dimensions(ui).map(|(w,h)|fingerprint(ui,id,w,h));
     if key.is_none() || !PREVIEW.with(|s|s.borrow().key==key){clear();}
@@ -161,22 +202,26 @@ pub(super) fn activate(ui:&Ui,id:&str)->bool{
     let expected=fingerprint(ui,id,width,height);
     PREVIEW.with(|slot|{
         let mut state=slot.borrow_mut();state.poll();
-        if Some(expected)!=state.key{*state=Preview::default();return false}
+        if Some(expected)!=state.key || !closing_view_matches(ui,id,&state){*state=Preview::default();return false}
         if let Some(pixels)=state.pixels.take(){
-            state.active=unsafe{motion_surface::Surface::from_pixels(width,height,&pixels)};
+            state.image=unsafe{motion_surface::Surface::from_pixels(width,height,&pixels)};
         }
-        state.active.is_some()
+        state.showing=state.image.is_some() || state.closing.is_some();
+        state.showing
     })
 }
 pub(super) unsafe fn paint(dc:HDC,frame:&island::Frame,alpha:u8)->bool{
     PREVIEW.with(|s|{
         let state=s.borrow();
-        if let Some(image)=&state.active{image.blend(dc,frame,alpha);true}else{false}
+        if !state.showing{return false}
+        if let Some((image,_))=&state.closing{
+            image.blend(dc,frame.visible_workspace(island::scale_and_limit().0),alpha,frame.workspace_offset());true
+        }else if let Some(image)=&state.image{image.blend(dc,frame,alpha);true}else{false}
     })
 }
 
 
 #[cfg(test)]
 pub(crate) fn fixture_colors()->usize{
-    PREVIEW.with(|s|s.borrow().active.as_ref().map_or(0,|image|unsafe{image.fixture_colors()}))
+    PREVIEW.with(|s|s.borrow().image.as_ref().map_or(0,|image|unsafe{image.fixture_colors()}))
 }

@@ -2,7 +2,7 @@
 use std::{cell::{Cell, RefCell}, mem::size_of, ptr::null};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
-    Graphics::Gdi::ScreenToClient,
+    Graphics::Gdi::{ScreenToClient,GetSysColor,COLOR_HIGHLIGHT,COLOR_HIGHLIGHTTEXT},
     UI::{
         Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
         Controls::{GetComboBoxInfo, SetWindowTheme, COMBOBOXINFO},
@@ -12,6 +12,7 @@ use windows_sys::Win32::{
 };
 
 thread_local! {
+    static SELECTION: Cell<Option<(u32,u32)>> = const { Cell::new(None) };
     static DARK: Cell<bool> = const { Cell::new(false) };
     static WINDOWS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
 }
@@ -26,6 +27,7 @@ pub(crate) fn set_palette(background: u32) {
         + 114 * ((background >> 16) & 255);
     let mut contrast = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as _, ..Default::default() };
     unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, (&mut contrast as *mut HIGHCONTRASTW).cast(), 0); }
+    SELECTION.set((contrast.dwFlags & HCF_HIGHCONTRASTON != 0).then(||unsafe{(GetSysColor(COLOR_HIGHLIGHT),GetSysColor(COLOR_HIGHLIGHTTEXT))}));
     let dark = brightness < 128000 && contrast.dwFlags & HCF_HIGHCONTRASTON == 0;
     if DARK.replace(dark) != dark {
         // SetWindowTheme sends messages synchronously; release the registry borrow first.
@@ -92,3 +94,7 @@ pub(crate) unsafe fn route_wheel(msg: &mut MSG) {
         window = GetParent(window);
     }
 }
+
+pub(crate) fn selection_colors()->Option<(u32,u32)>{SELECTION.get()}
+#[cfg(test)]
+pub(crate) fn set_test_selection(colors:Option<(u32,u32)>){SELECTION.set(colors);}

@@ -1,6 +1,6 @@
 use super::*;
 use chrome::{fill,icon,inset,mix,panel,rect,text,Icon};
-use windows_sys::Win32::{Foundation::RECT,UI::Controls::{DRAWITEMSTRUCT,ODT_BUTTON,ODT_LISTBOX,ODS_FOCUS,ODS_NOFOCUSRECT,ODS_SELECTED}};
+use windows_sys::Win32::{Foundation::RECT,UI::Controls::{DRAWITEMSTRUCT,ODT_BUTTON,ODT_LISTBOX,ODS_FOCUS,ODS_HOTLIGHT,ODS_NOFOCUSRECT,ODS_SELECTED}};
 
 pub(super) const TAB:u16=170;
 pub(super) const HEAD:u16=180;
@@ -55,12 +55,19 @@ impl Ui {
         }
     }
 
+    fn current_tab(&self)->&str {
+        match self.page {
+            "files"|"downloads"=>"quick",
+            "markup"|"ocr"|"rewrite"=>"clipboard",
+            page=>page,
+        }
+    }
     fn update_header_names(&self) {
-        // Preserve the native button name and announce which workspace is open
-        // when a screen reader encounters an icon-only tool.
-        let current=self.current_header_page();
-        for (button,(page,name,_)) in self.header.iter().zip(HEADER.iter()) {
-            let active=current==*page;
+        // Native buttons expose their window text through the Windows
+        // accessibility provider, including its name-change notifications.
+        let tabs=self.tabs.iter().zip(TABS.iter()).map(|(h,(page,name,_))|(h,*name,self.current_tab()==*page));
+        let tools=self.header.iter().zip(HEADER.iter()).map(|(h,(page,name,_))|(h,*name,self.current_header_page()==*page));
+        for (button,name,active) in tabs.chain(tools) {
             let key=windows_sys::w!("BuddyCurrentTool");
             unsafe {
                 let was_active=!GetPropW(*button,key).is_null();
@@ -71,7 +78,7 @@ impl Ui {
         }
     }
 
-    pub(super) fn scale(&self)->f32 {crate::shell::dpi(self.hwnd.0) as f32/96.0*self.zoom as f32/100.0}
+    pub(super) fn scale(&self)->f32 {self.monitor_dpi as f32/96.0*self.zoom as f32/100.0}
     pub(super) fn px(&self,n:i32)->i32 {(n as f32*self.scale()).round() as i32}
     fn home_record(&self)->Option<&Vec<String>>{
         let id=self.home_note.as_ref()?;self.records.get("notes")?.iter().find(|r|r.len()>=7&&r.first()==Some(id))
@@ -218,7 +225,11 @@ impl Ui {
     }
     pub(crate) fn visible_navigation_at(&self,x:i32,y:i32)->Option<Handle>{
         let frame=crate::island::frame();
-        if !self.expanded || frame.body_alpha<=0.0 || !crate::island::contains(&frame,x,y){return None}
+        if !self.expanded || !crate::island::contains(&frame,x,y){return None}
+        for (child,r,on) in self.motion_tool_bounds(&frame){
+            if on && x>=r.left && x<r.right && y>=r.top && y<r.bottom{return Some(child)}
+        }
+        if frame.body_alpha<=0.0{return None}
         let viewport=frame.visible_workspace(self.scale());
         if x<viewport.left || x>=viewport.right || y<viewport.top || y>=viewport.bottom{return None}
         let x=x-frame.workspace_offset();
@@ -226,27 +237,71 @@ impl Ui {
             (x>=r.left && x<r.right && y>=r.top && y<r.bottom).then_some(child)
         })
     }
+    pub(crate) fn motion_tool_bounds(&self, frame:&crate::island::Frame)->[(Handle,RECT,bool);4]{
+        let scale=self.scale();
+        let px=|n:i32|(n as f32*scale).round() as i32;
+        let end_inset=px(60)+3*px(37);
+        let inset=px(45)+((end_inset-px(45)) as f32*frame.progress.clamp(0.,1.)).round() as i32;
+        let y=frame.body.top+px(3)+(5.0*scale*frame.header_progress).round() as i32;
+        std::array::from_fn(|i|{
+            let x=frame.body.right-inset+i as i32*px(37);
+            let r=rect(x,y,px(30),px(30));
+            let visible=(self.expanded||frame.animating) && (i==0 || r.right<=frame.body.right-px(4));
+            (self.header[i],r,visible)
+        })
+    }
+    pub(crate) fn paint_motion_tools(&self,dc:HDC,frame:&crate::island::Frame){
+        let focus=unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus()};
+        let mut pointer=windows_sys::Win32::Foundation::POINT::default();
+        let pointer_known=unsafe{GetCursorPos(&mut pointer)!=0 && ScreenToClient(self.hwnd.0,&mut pointer)!=0};
+        for (i,(hwnd,bounds,visible)) in self.motion_tool_bounds(frame).into_iter().enumerate(){
+            if !visible{continue}
+            let mut state=if hwnd==focus{ODS_FOCUS}else{0};
+            if pointer_known && pointer.x>=bounds.left && pointer.x<bounds.right && pointer.y>=bounds.top && pointer.y<bounds.bottom{
+                state|=ODS_HOTLIGHT;
+                if crate::NAV_PRESS.get()==hwnd{state|=ODS_SELECTED;}
+            }
+            let item=DRAWITEMSTRUCT{CtlType:ODT_BUTTON,CtlID:u32::from(HEAD)+i as u32,
+                hwndItem:hwnd,rcItem:bounds,hDC:dc,itemState:state,
+                ..Default::default()};
+            self.draw_item(&item as *const _ as isize);
+        }
+    }
+    pub(crate) fn prepare_motion_tools(&self){
+        if crate::motion_tools_masked(){return}
+        let frame=crate::island::frame();
+        // Keep each header command in the keyboard navigation order.
+        // Its pointer target follows the painted bounds until settling.
+        let batch=ChildLayout::new(true);
+        for (hwnd,r,_) in self.motion_tool_bounds(&frame){batch.place(hwnd,true,r.left,r.top,r.right-r.left,r.bottom-r.top);}
+        batch.place(self.compact,false,0,0,0,0);
+        batch.place(self.compact_tools,false,0,0,0,0);
+        batch.place(self.resize,false,0,0,0,0);
+        batch.apply();
+        crate::mask_motion_tools(self.motion_controls());
+    }
     pub(crate) fn layout_motion_header(&self){
         let frame=crate::island::frame();
+        // Native placement is committed at either endpoint. During the
+        // transition the one composited image handles visual geometry, and
+        // visible_navigation_at dispatches its moving toolbar hit targets.
+        if frame.animating{
+            // A pinned-note preview already routes pointer input through the
+            // host. Keep its native compact controls until a keyboard request
+            // or the final live layout actually needs their replacements.
+            if self.pending_widget_note.is_none(){self.prepare_motion_tools();}
+            return
+        }
         let body=self.body();let p=|n|self.px(n);
         let surface_w=body.right-body.left;let surface_h=body.bottom-body.top;
-        let open=self.expanded||frame.animating;
-        let batch=ChildLayout::new(frame.animating);
+        let open=self.expanded;
+        let batch=ChildLayout::new(false);
         let place=|handle,on,x,y,w,h|batch.place(handle,on,body.left+x,body.top+y,w,h);
         place(self.compact,!open,0,0,surface_w,surface_h);
         place(self.compact_tools,!open,surface_w-p(45),p(3),p(29),(surface_h-p(7)).min(p(34)));
-        // Keep the notification bell anchored between its actual compact and
-        // expanded slots. The remaining tools enter from the right as space opens.
-        let progress=frame.progress.clamp(0.,1.);
-        let end_inset=p(60)+3*p(37);
-        let inset=p(45)+((end_inset-p(45)) as f32*progress).round() as i32;
-        let header_y=p(3)+(5.0*self.scale()*frame.header_progress).round() as i32;
-        for (i,tool) in self.header.iter().enumerate(){
-            let x=surface_w-inset+i as i32*p(37);
-            let on=open && (i==0 || x+p(30)<=surface_w-p(4));
-            place(*tool,on,x,header_y,p(30),p(30));
+        for (hwnd,r,on) in self.motion_tool_bounds(&frame){
+            batch.place(hwnd,on,r.left,r.top,r.right-r.left,r.bottom-r.top);
         }
-        if frame.animating{place(self.resize,false,0,0,0,0);}
         batch.apply();
     }
     pub(crate) fn layout(&self){
@@ -349,7 +404,12 @@ impl Ui {
                 unsafe{
                     let mut previous=HWND_TOP;
                     for &hwnd in &focus_order{
-                        SetWindowPos(hwnd,previous,0,0,0,0,SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE|SWP_NOREDRAW);
+                        // The header and tabs usually already lead the sibling
+                        // list. Preserve their actual position without sending
+                        // position-change messages to every unchanged control.
+                        if GetWindow(hwnd,GW_HWNDPREV)!=previous{
+                            SetWindowPos(hwnd,previous,0,0,0,0,SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE|SWP_NOREDRAW);
+                        }
                         previous=hwnd;
                     }
                 }
@@ -484,9 +544,9 @@ impl Ui {
             return true
         }
         if di.CtlType!=ODT_BUTTON{return false}
-        let hot=chrome::hovered(di.hwndItem)||di.itemState&ODS_SELECTED!=0;
+        let hot=di.itemState&(ODS_HOTLIGHT|ODS_SELECTED)!=0 || chrome::hovered(di.hwndItem);
         let tw=r.right-r.left;let th=r.bottom-r.top;
-        let mut name=window_text(di.hwndItem,8192);
+        let mut name=if (HEAD..HEAD+HEADER.len() as u16).contains(&id){String::new()}else{window_text(di.hwndItem,8192)};
         let mut canvas=bg;let mut face;let mut line;let mut color=ink;
         let mut font=self.fonts[0];let mut glyph=None;let mut size=p(16);let mut left=false;
         let mut icon_only=false;
@@ -495,8 +555,8 @@ impl Ui {
             panel(dc,rect(r.left+(tw-p(44))/2,r.top+th-p(8),p(44),p(3)),p(2),color,color);return true
         }
         if let Some(tab)=id.checked_sub(TAB).and_then(|i|TABS.get(i as usize)){
-            glyph=Some(tab.2);font=self.fonts[11];size=p(17);
-            let active=tab.0==self.page || (tab.0=="quick" && matches!(self.page,"files"|"downloads")) || (tab.0=="clipboard" && matches!(self.page,"markup"|"ocr"|"rewrite"));
+            name=tab.1.to_owned();glyph=Some(tab.2);font=self.fonts[11];size=p(17);
+            let active=tab.0==self.current_tab();
             face=if active{mix(bg,accent,25)}else if hot{mix(bg,ink,16)}else{bg};
             line=face;color=if active{accent}else{muted};
         }else if let Some(tool)=id.checked_sub(HEAD).and_then(|i|HEADER.get(i as usize)){
@@ -549,11 +609,18 @@ impl Ui {
         }else{return false}
         if hot && face!=bg {face=mix(face,ink,12);}
         if focus{line=accent;}
+        let selected_navigation=(TAB..TAB+4).contains(&id) && TABS[(id-TAB) as usize].0==self.current_tab()
+            || (HEAD..HEAD+4).contains(&id) && HEADER[(id-HEAD) as usize].0==self.current_header_page();
+        if selected_navigation{
+            if let Some((selected,selected_ink))=chrome::scroll::selection_colors(){
+                face=selected;color=selected_ink;line=if focus{color}else{face};
+            }
+        }
         fill(dc,r,canvas);panel(dc,r,p(if id>=TAB && id<TAB+4{8}else{6}),face,line);
         if id==HOME_PICK {icon(dc,r.right-p(18),r.top+(th-p(14))/2,p(14),Icon::Down,muted,face);}
         if id.checked_sub(HEAD).and_then(|i|HEADER.get(i as usize)).is_some_and(|tool|tool.0==self.current_header_page()) {
             let marker=rect(r.left+(tw-p(10))/2,r.bottom-p(4),p(10),p(2).max(1));
-            fill(dc,marker,accent);
+            fill(dc,marker,color);
         }
         if icon_only {if let Some(g)=glyph{icon(dc,r.left+(tw-size)/2,r.top+(th-size)/2,size,g,color,face);}return true}
         let text_width=chrome::width(dc,&name,font);

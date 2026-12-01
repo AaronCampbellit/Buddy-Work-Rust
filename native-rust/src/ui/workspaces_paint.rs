@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone,Copy)]
+#[derive(Clone,Copy,PartialEq)]
 #[repr(usize)]
 pub(super) enum Symbol{Clipboard,Type,Link,Image,Trash,Folder,FolderOpen,Download,File,FileText,App,Globe,More,Pin,Pencil,Save,Copy,Close,Search,Plus,ChevronDown=22,ClipboardCopy,Pointer,Arrow,Square,Circle,Highlight,Redact,Number,Crop,Undo,Redo,History,ZoomOut,ZoomIn,Minus,Eye}
 fn dib(width:i32,height:i32)->BITMAPINFO{
@@ -11,23 +11,16 @@ pub(super) fn symbol(dc:HDC,x:i32,y:i32,side:i32,sym:Symbol,ink:u32,base:u32){
     use std::sync::OnceLock;
     static ART:OnceLock<image::GrayImage>=OnceLock::new();
     let art=ART.get_or_init(||image::load_from_memory(include_bytes!("workspaces_icons.png")).expect("workspace icon atlas").into_luma8());
-    if !(1..=160).contains(&side){return}
-    let len=side as u32;let offset=sym as u32*64;let mut pixels=vec![0u32;(side*side)as usize];
-    for y in 0..len{for x in 0..len{
-        let x0=x*64/len;let x1=((x+1)*64/len).max(x0+1);let y0=y*64/len;let y1=((y+1)*64/len).max(y0+1);
-        let mut a=0;for sy in y0..y1{for sx in x0..x1{a+=u32::from(art.get_pixel(offset+sx,sy)[0]);}}
-        let c=mix(base,ink,a/((x1-x0)*(y1-y0)));
-        pixels[(y*len+x)as usize]=((c&255)<<16)|(c&0xff00)|((c>>16)&255);
-    }}
-    unsafe{SetDIBitsToDevice(dc,x,y,len,len,0,0,0,len,pixels.as_ptr().cast(),&dib(side,side),DIB_RGB_COLORS);}
+    chrome::atlas_icon(dc,x,y,side,art,sym as usize,ink,base);
 }
 
-pub(super) struct Picture{width:i32,height:i32,pixels:Vec<u8>}
+pub(super) struct Picture{width:i32,height:i32,pixels:Vec<u8>,transparent:bool}
 impl Picture{
     pub(super) fn new(image:image::RgbaImage)->Self{
         let (width,height)=image.dimensions();let mut pixels=image.into_raw();
-        for px in pixels.chunks_exact_mut(4){px.swap(0,2);}
-        Self{width:width as i32,height:height as i32,pixels}
+        let mut transparent=false;
+        for px in pixels.chunks_exact_mut(4){px.swap(0,2);transparent|=px[3]<255;}
+        Self{width:width as i32,height:height as i32,pixels,transparent}
     }
     fn draw(&self,dc:HDC,r:RECT,cover:bool,bg:u32){
         let w=r.right-r.left;let h=r.bottom-r.top;if w<=0||h<=0{return}
@@ -37,8 +30,8 @@ impl Picture{
         if cover{
             if w*sh>h*sw{sh=(sw*h/w).max(1);sy=(self.height-sh)/2;}else{sw=(sh*w/h).max(1);sx=(self.width-sw)/2;}
         }else if w*sh>h*sw{dw=(h*sw/sh).max(1);dx+=(w-dw)/2}else{dh=(w*sh/sw).max(1);dy+=(h-dh)/2}
-        let transparent=self.pixels.chunks_exact(4).any(|p|p[3]<255);let blended;
-        let data=if transparent{
+        let blended;
+        let data=if self.transparent{
             let mut rgb=self.pixels.clone();let backdrop=[(bg>>16)as u8,(bg>>8)as u8,bg as u8];
             for p in rgb.chunks_exact_mut(4){for j in 0..3{p[j]=((p[j]as u32*p[3]as u32+backdrop[j]as u32*(255-p[3]as u32)+127)/255)as u8;}}blended=rgb;&blended
         }else{&self.pixels};
@@ -200,6 +193,7 @@ fn lines(dc:HDC,s:&str,font:HFONT,max_width:i32,max:usize)->Vec<String>{
             let candidate=if line.is_empty(){word.to_owned()}else{format!("{line} {word}")};
             if chrome::width(dc,&candidate,font)<=max_width{line=candidate;continue}
             if !line.is_empty(){result.push(std::mem::take(&mut line));if result.len()>=max{return result}}
+            if chrome::width(dc,word,font)<=max_width{line.push_str(word);continue}
             for c in word.chars(){let prev=line.len();line.push(c);
                 if prev>0&&chrome::width(dc,&line,font)>max_width{
                     line.truncate(prev);result.push(std::mem::take(&mut line));if result.len()>=max{return result}line.push(c);
@@ -217,8 +211,12 @@ pub(super) unsafe fn print_children(h:HWND,dc:HDC){
     while !child.is_null(){
         if on(child){
             let mut r=RECT::default();GetWindowRect(child,&mut r);let mut origin=POINT{x:r.left,y:r.top};ScreenToClient(h,&mut origin);
-            let save=SaveDC(dc);IntersectClipRect(dc,origin.x,origin.y,origin.x+r.right-r.left,origin.y+r.bottom-r.top);
-            OffsetViewportOrgEx(dc,origin.x,origin.y,null_mut());SendMessageW(child,WM_PRINT,dc as _,(PRF_CLIENT|PRF_NONCLIENT|PRF_CHILDREN)as _);RestoreDC(dc,save);
+            let save=SaveDC(dc);
+            if IntersectClipRect(dc,origin.x,origin.y,origin.x+r.right-r.left,origin.y+r.bottom-r.top)!=windows_sys::Win32::Graphics::Gdi::NULLREGION{
+                OffsetViewportOrgEx(dc,origin.x,origin.y,null_mut());
+                SendMessageW(child,WM_PRINT,dc as _,(PRF_CLIENT|PRF_NONCLIENT|PRF_CHILDREN)as _);
+            }
+            RestoreDC(dc,save);
         }
         child=GetWindow(child,GW_HWNDPREV);
     }

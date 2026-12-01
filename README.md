@@ -6,9 +6,15 @@ Buddy keeps notes, clipboard history, downloads, timers, and device controls in 
 
 **[Download for Windows x64][setup]** · [Portable ZIP][portable] · [Release notes and checksums][release]
 
-**0.1.1-beta.56** · 24.14 MB installer · about 45.61 MB installed on Windows 11 x64
+**0.1.1-beta.57** · 24.15 MB installer · about 45.63 MB installed on Windows 11 x64
 
-[Beta.54 performance and usability scorecard](docs/quality-review.md) · [Watch the beta.54 Windows walkthrough][walkthrough]
+[Beta.57 Windows test results](docs/beta57-verification.md) · [Watch the Windows walkthrough][walkthrough]
+
+## What changed in beta.57
+
+Buddy keeps the current page visible while it prepares the next one. On the Windows 11 test VM, returning to Clipboard with 25 images took 212 ms at the median, versus 679 ms in beta.56. The first visit to Widgets with 1,000 notes took 0.60 seconds, versus 2.87 seconds.
+
+Opening a pinned note now reuses its preview during the animation. The editor shows the complete timestamp and adjusts hard-to-read pasted text for the active theme while preserving its saved colors. The GitHub updater and optional Buddy Camera are included.
 
 ## Workspaces
 
@@ -165,7 +171,7 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
 
 When you switch tabs, Buddy presents the next page and its toolbar together. Returning to Notes preserves the list and its scroll position when the notes and search are unchanged. You can also select a tab while the island is opening. Buddy opens the last tab you select when the island reaches full width. Closing the island cancels that selection. Either Windows’ animation setting or Buddy’s **Reduce motion** switch can make the transition immediate.
 
-**Opening a pinned note.** The tabs, note text, and inline image fade in as the island expands. You can edit the note directly once it opens. The beta.54 Windows 11 recording shows startup, opening a pinned note, and switching between Notes, Clipboard, Quick Access, Home, and Widgets. [Watch the walkthrough][walkthrough]
+**Opening a pinned note.** The tabs, note text, and inline image fade in as the island expands. You can edit the note directly once it opens. The beta.57 Windows 11 recording shows startup, opening a pinned note, and switching between Notes, Clipboard, Quick Access, Home, and Widgets. [Watch the walkthrough][walkthrough]
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/notes.png">
@@ -187,7 +193,7 @@ When you switch tabs, Buddy presents the next page and its toolbar together. Ret
 
 Windows lists the app as **Buddy** in Start and Installed apps. If another edition already owns the Buddy Start shortcut, this edition adds **Buddy** in the **Buddy-Work-Rust** Start menu folder.
 
-The installer runs under your Windows user account and is unsigned. The app folder uses about 45.61 MB, including 24.54 MB of camera files and 12.23 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data. The release also includes an unsigned MSIX for organizations that sign and deploy their own packages. [All downloads and SHA-256 checksums][release]
+The installer runs under your Windows user account and is unsigned. The app folder uses about 45.63 MB, including 24.54 MB of camera files and 12.23 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data. The release also includes an unsigned MSIX for organizations that sign and deploy their own packages. [All downloads and SHA-256 checksums][release]
 
 Windows encrypts saved notes and clipboard history for the current user. OCR runs on your device. Reading other apps’ notifications requires Windows consent, and registering the optional virtual camera can require administrator approval. [Feature permissions](native-rust/README.md#features-and-access)
 
@@ -195,7 +201,7 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.56/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.56/Buddy-Portable-x64.zip
-[walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.54/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.56
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.57/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.57/Buddy-Portable-x64.zip
+[walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.57/Buddy-Walkthrough.mp4
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.57

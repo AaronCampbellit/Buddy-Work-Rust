@@ -385,8 +385,10 @@ pub fn sync(ui:&mut Ui){
         if let Some(row)=core::widget_note(ui).filter(|_|geometry.widgets.iter().any(|(kind,_)|*kind==Widget::Note)){
             crate::note_preview::warm(ui,&row[0]);
         }else{crate::note_preview::clear();}
-    }else if ui.pending_widget_note.is_none(){crate::note_preview::clear();}
-    else{crate::note_preview::validate(ui);}
+    }else{
+        if ui.pending_widget_note.is_none(){crate::note_preview::dismiss();}
+        crate::note_preview::validate(ui);
+    }
     let view=Bounds::rect(&geometry.widget_view);
     if ui.expanded||ui.locked||ui.paused||ui.suppressed||ui.hidden_until.is_some()||geometry.widgets.is_empty()||view.w<1||view.h<1{
         // Opening the pinned note commits its native widget editor before
@@ -394,8 +396,12 @@ pub fn sync(ui:&mut Ui){
         if ui.pending_widget_note.is_none(){let _=flush(ui);}
         STRIP.with(|s|{
             if let Ok(mut state)=s.try_borrow_mut(){if let Some(strip)=state.as_mut(){if strip.shown{unsafe{
-                    ShowWindow(strip.handle,SW_HIDE);
-                    strip.set_opacity(255);
+                    // Let DWM uncover the owner. Hiding a live RichEdit card
+                    // with ShowWindow forces an immediate activation/repaint
+                    // sequence before the parent can submit its first frame.
+                    SetWindowPos(strip.handle,null_mut(),0,0,0,0,SWP_HIDEWINDOW|SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOREDRAW);
+                    // The next reveal sets its actual alpha before showing it.
+
                     for c in &mut strip.cards{if c.watch_sample.take().is_some(){KillTimer(c.handle,3);}}
                 }strip.shown=false;}}}
         });
@@ -765,7 +771,7 @@ unsafe extern "system" fn procedure(h:HWND,msg:u32,wp:usize,lp:isize)->isize{
                 if let Some((owner,event))=event{
                     EVENTS.with(|events|events.borrow_mut().push_back(event));
                     // Paste must read the clipboard and the caret before the next input.
-                    if matches!(id,401|406){SendMessageW(owner,MESSAGE,0,0);}else{PostMessageW(owner,MESSAGE,0,0);}
+                    if id==406{SendMessageW(owner,MESSAGE,0,0);}else{PostMessageW(owner,MESSAGE,0,0);}
                 }
             }
             0
@@ -987,12 +993,20 @@ pub(crate) fn finish_widget_open(ui:&mut Ui){
     if !ui.expanded || ui.suppressed || ui.paused || ui.locked || ui.pending_page.is_some(){crate::note_preview::clear();return}
     match stage{
         WidgetOpen::Load(id)=>{
+            // Coming back to the same untouched editor only needs its expanded
+            // layout. Keep the actual document and undo state in place.
+            let resume=ui.page=="notes" && ui.active_note.as_deref()==Some(id.as_str())
+                && !ui.new_note && !ui.dirty_note && ui.search.is_empty()
+                && core::widget_note(ui).is_some_and(|row|inline_images::saved_note_is_loaded(ui,row));
             ui.search.clear();ui.new_note=false;ui.active_note=Some(id);
             if !island::frame().animating{
-                ui.navigate("notes");
+                // The layered host already displays the complete note. Restore
+                // the live HWNDs before arranging them so layout does not mask
+                // each newly visible editor and immediately unmask it again.
+                if cached{crate::mask_workspace_for_animation(ui.hwnd.0,false);}
+                if resume{ui.layout();crate::repaint_after_update(ui.hwnd.0);}else{ui.navigate("notes");}
                 if cached{
-                    crate::mask_workspace_for_animation(ui.hwnd.0,false);
-                    crate::note_preview::clear();
+                    crate::note_preview::dismiss();
                     crate::present_frame(ui.hwnd.0);
                 }
                 return

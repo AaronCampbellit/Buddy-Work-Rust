@@ -58,12 +58,13 @@ fn with_ui(f:impl FnOnce(&mut Ui)){
             // after its owner-drawn children can paint from the new state.
             let frame=island::frame();
             if (frame.animating || workspace_masked()) && motion_surface::present(hwnd,&frame){
-                island::apply_region(hwnd,&frame);
-                if frame.animating { shell::after_motion_present(hwnd); }
+                // UpdateLayeredWindow commits both the pixels and their hit-test
+                // alpha. The normal HWND region is restored at handoff below.
                 // Widget and tray commands can select a workspace after asking
                 // to expand. Start the clock once that first frame is actually
                 // drawn with the final destination staged.
                 island::first_frame_presented();
+                if shell::take_first_note_pulse(){PostMessageW(hwnd,shell::FIRST_NOTE_PULSE,0,0);}
                 return
             }
             let _handoff=if motion_surface::active(hwnd){motion_surface::cover_frame(hwnd,&frame)}else{None};
@@ -93,9 +94,9 @@ unsafe fn present_selection(hwnd:HWND,page:&'static str){
         }
     });
     let arranged=start.elapsed();
+    // WS_EX_COMPOSITED can publish child paints independently. Cover the
+    // complete incoming page until the focus and child repaint has finished.
     let incoming=if visible{
-        // WM_SETREDRAW makes IsWindowVisible false, but the offscreen print
-        // uses the visibility each child has in the destination layout.
         let frame=motion_surface::cover_staged(hwnd,&island::frame());
         SendMessageW(hwnd,WM_SETREDRAW,1,0);
         frame
@@ -145,6 +146,9 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, message: u32, wp: usize, lp: i
 }
 unsafe extern "system" fn compact_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize,id:usize,_:usize)->isize{
     match msg {
+        // The parent paints and receives clicks for the moving preview. Its
+        // compact native buttons may still occupy their last settled bounds.
+        WM_NCHITTEST if island::frame().animating=>return HTTRANSPARENT as isize,
         WM_MOUSEMOVE=>{
             let(x,y)=local_point(lp);let mut p=POINT{x,y};
             let parent=GetParent(hwnd);ClientToScreen(hwnd,&mut p);ScreenToClient(parent,&mut p);
@@ -170,7 +174,7 @@ impl Drop for WorkspaceBitmap {
     fn drop(&mut self){unsafe{SelectObject(self.dc,self.original);DeleteObject(self.image);DeleteDC(self.dc);}}
 }
 #[derive(Default)]
-struct Fade { active:bool, masks:Vec<FadeMask>, bitmap:Option<WorkspaceBitmap>, frame_buffer:Option<WorkspaceBitmap> }
+struct Fade { active:bool, header_masked:bool, masks:Vec<FadeMask>, bitmap:Option<std::rc::Rc<WorkspaceBitmap>>, frame_buffer:Option<WorkspaceBitmap> }
 thread_local! {static FADE:RefCell<Fade>=RefCell::new(Fade::default());}
 
 fn workspace_masked()->bool{FADE.with(|state|state.borrow().active)}
@@ -179,6 +183,39 @@ pub(crate) fn workspace_layout_changed(hwnd:HWND){
         mask_workspace_for_animation(hwnd,true);
     }
 }
+// When opening a pinned note from a settled compact island, the preceding
+// compact layout has already hidden every workspace HWND. The next real layout
+// will mask newly shown controls through workspace_layout_changed.
+fn begin_compact_preview(){
+    FADE.with(|state|{
+        let mut f=state.borrow_mut();
+        f.active=true;
+        f.bitmap=None;
+    });
+}
+// Retain the native controls for keyboard and accessibility. A temporary empty
+// region lets the parent dispatch pointer clicks on the smoothly moving image.
+unsafe fn mask_control(f:&mut Fade,child:HWND){
+    if GetWindowLongW(child,GWL_STYLE) as u32 & WS_VISIBLE==0 || f.masks.iter().any(|m|m.hwnd==child){return}
+    let mut old=CreateRectRgn(0,0,0,0);
+    if !old.is_null() && GetWindowRgn(child,old)==0{DeleteObject(old);old=null_mut();}
+    let empty=CreateRectRgn(0,0,0,0);
+    if !empty.is_null() && SetWindowRgn(child,empty,0)!=0{
+        f.masks.push(FadeMask{hwnd:child,previous:old});
+    }else{
+        if !empty.is_null(){DeleteObject(empty);}
+        if !old.is_null(){DeleteObject(old);}
+    }
+}
+pub(crate) fn motion_tools_masked()->bool{FADE.with(|state|state.borrow().header_masked)}
+pub(crate) fn mask_motion_tools(controls:[HWND;7]){
+    FADE.with(|state|unsafe{
+        let mut f=state.borrow_mut();
+        if f.header_masked{return}
+        for child in controls{mask_control(&mut f,child);}
+        f.header_masked=true;
+    });
+}
 pub(crate) fn mask_workspace_for_animation(hwnd:HWND,on:bool){
     FADE.with(|state|unsafe{
         let mut f=state.borrow_mut();
@@ -186,6 +223,7 @@ pub(crate) fn mask_workspace_for_animation(hwnd:HWND,on:bool){
         f.active=on;f.bitmap=None;
         if !on{
             f.frame_buffer=None;
+            f.header_masked=false;
             for mask in f.masks.drain(..){
                 if (IsWindow(mask.hwnd)==0 || SetWindowRgn(mask.hwnd,mask.previous,0)==0) && !mask.previous.is_null(){DeleteObject(mask.previous);}
             }
@@ -193,14 +231,7 @@ pub(crate) fn mask_workspace_for_animation(hwnd:HWND,on:bool){
         }
         let mut child=GetTopWindow(hwnd);
         while !child.is_null(){
-            if GetWindowLongW(child,GWL_STYLE) as u32 & WS_VISIBLE!=0
-                && ui::workspace_child(GetDlgCtrlID(child)) && !f.masks.iter().any(|m|m.hwnd==child){
-                let mut old=CreateRectRgn(0,0,0,0);
-                if !old.is_null() && GetWindowRgn(child,old)==0{DeleteObject(old);old=null_mut();}
-                let empty=CreateRectRgn(0,0,0,0);
-                if !empty.is_null() && SetWindowRgn(child,empty,0)!=0{f.masks.push(FadeMask{hwnd:child,previous:old});}
-                else{if !empty.is_null(){DeleteObject(empty);}if !old.is_null(){DeleteObject(old);}}
-            }
+            if ui::workspace_child(GetDlgCtrlID(child)){mask_control(&mut f,child);}
             child=GetWindow(child,GW_HWNDNEXT);
         }
     })
@@ -230,7 +261,10 @@ unsafe fn print_children(hwnd:HWND,dc:HDC,workspace:Option<bool>){
         let mut origin=POINT{x:bounds.left,y:bounds.top};
         ScreenToClient(hwnd,&mut origin);
         let state=SaveDC(dc);
-        IntersectClipRect(dc,origin.x,origin.y,origin.x+bounds.right-bounds.left,origin.y+bounds.bottom-bounds.top);
+        if IntersectClipRect(dc,origin.x,origin.y,origin.x+bounds.right-bounds.left,origin.y+bounds.bottom-bounds.top)==NULLREGION{
+            RestoreDC(dc,state);
+            continue
+        }
         OffsetViewportOrgEx(dc,origin.x,origin.y,null_mut());
         if workspace==Some(true) {
             // Bypass DefWindowProc's nonclient clipping of the masked HWND.
@@ -286,7 +320,10 @@ unsafe fn composite_workspace(hwnd:HWND,dc:HDC,frame:&island::Frame){
         let s=f.borrow();!s.bitmap.as_ref().is_some_and(|b|b.width==bounds.right&&b.height==bounds.bottom&&b.page==page)
     });
     if fresh {
-        let bitmap=WorkspaceBitmap::capture(hwnd,dc,bounds.right,bounds.bottom,page);
+        let bitmap=WorkspaceBitmap::capture(hwnd,dc,bounds.right,bounds.bottom,page).map(std::rc::Rc::new);
+        if !frame.expanded && frame.animating && page=="notes"{
+            if let Some(image)=&bitmap{read_ui(|ui|note_preview::remember_closing(ui,image));}
+        }
         FADE.with(|f|f.borrow_mut().bitmap=bitmap);
     }
     FADE.with(|f|if let Some(bitmap)=&f.borrow().bitmap{
@@ -320,7 +357,8 @@ unsafe fn paint_to(hwnd:HWND,dc:HDC,children:bool){
     if frame.animating || workspace_masked() {
         read_ui(|u|u.paint_surface(target));
         composite_workspace(hwnd,target,&frame);
-        if children{print_children(hwnd,target,Some(false));}
+        if frame.animating || frame.expanded{read_ui(|u|u.paint_motion_tools(target,&frame));}
+        else if children{print_children(hwnd,target,Some(false));}
     }else{
         read_ui(|u|u.paint(target));
         if children{print_children(hwnd,target,None);}
@@ -340,11 +378,11 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         WM_NOTIFY if wp==inline_images::NOTE_EDITOR as usize=>inline_images::link_notification(hwnd,lp),
         WM_NOTIFY if matches!(wp as u16,ui::slider::SCALE_ID|ui::slider::SEEK_ID)=>ui::slider::draw_ticks(hwnd,lp),
         shell::OPEN_WIDGET_NOTE=>{with_ui(side_widgets::finish_widget_open);0},
-        side_widgets::MESSAGE=>{with_ui(|u|side_widgets::command(u,wp));0},
-        shell::NEXT_MOTION_FRAME=>{
-            if shell::take_motion_frame() && island::frame().animating{with_ui(shell::animate);}
+        shell::FIRST_NOTE_PULSE=>{
+            if GetQueueStatus(QS_INPUT)>>16==0 && island::frame().animating{with_ui(shell::animate);}
             0
         },
+        side_widgets::MESSAGE=>{with_ui(|u|side_widgets::command(u,wp));0},
         shell::COMMIT_PAGE=>{with_ui(shell::finish_navigation);0},
         ui::CAMERA_OPTIONS_READY=>{with_ui(|u|u.finish_input_picker());0},
         devices::OCR_DONE=>{with_ui(devices::finish_scan);0},
@@ -456,7 +494,7 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
             quit=true;
         }else{shell::expand(u,false);}});if quit{DestroyWindow(hwnd);}0},
         WM_WTSSESSION_CHANGE=>{with_ui(|u|match wp as u32{
-            WTS_SESSION_LOCK|WTS_SESSION_LOGOFF|WTS_REMOTE_DISCONNECT=>{u.locked=true;devices::leave(u.page);devices::stop();activity::stop();ShowWindow(hwnd,SW_HIDE);side_widgets::sync(u);},
+            WTS_SESSION_LOCK|WTS_SESSION_LOGOFF|WTS_REMOTE_DISCONNECT=>{u.locked=true;devices::leave(u.page);devices::stop();activity::stop();ShowWindow(hwnd,SW_HIDE);side_widgets::sync(u);chrome::clear_label_cache();},
             WTS_SESSION_UNLOCK|WTS_SESSION_LOGON|WTS_REMOTE_CONNECT=>{u.locked=false;if !u.paused && !u.isolated{devices::restore(&u.profile);if !u.suppressed && u.hidden_until.is_none(){ShowWindow(hwnd,SW_SHOWNOACTIVATE);}side_widgets::sync(u);}},_=>{}
         });0},
         WM_QUERYENDSESSION=>1,
@@ -497,6 +535,9 @@ fn run()->Result<(),String>{unsafe{
         if msg.message==WM_KEYDOWN && matches!(msg.wParam as u16,VK_TAB|VK_UP|VK_DOWN|VK_LEFT|VK_RIGHT){chrome::keyboard_navigation(true);}
         if matches!(msg.message,WM_LBUTTONDOWN|WM_RBUTTONDOWN){chrome::keyboard_navigation(false);}
         if msg.message==WM_KEYDOWN && (msg.hwnd==hwnd || IsChild(hwnd,msg.hwnd)!=0){
+            if msg.wParam==VK_TAB as usize && island::frame().animating && !motion_tools_masked(){
+                with_ui(|u|if u.expanded{u.prepare_motion_tools();});
+            }
             if msg.wParam==VK_ESCAPE as usize{with_ui(|u|{if !u.editor_escape(){shell::expand(u,false)}});continue}
             let frame=island::frame();
             if !frame.expanded && msg.hwnd==hwnd{

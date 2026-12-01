@@ -2,9 +2,54 @@ use super::*;
 use crate::chrome::{self,fill,icon,inset,mix,panel,rect,text,Icon};
 use std::{cell::{Cell,RefCell},ptr::{null,null_mut}};
 use windows_sys::Win32::{Foundation::{HWND,POINT,RECT},UI::{
-    Controls::{SetScrollInfo,SetScrollPos,DRAWITEMSTRUCT,ODT_COMBOBOX,ODT_BUTTON,ODS_DISABLED,ODS_FOCUS,ODS_NOFOCUSRECT,ODS_SELECTED},
+    Controls::{GetComboBoxInfo,COMBOBOXINFO,SetScrollInfo,SetScrollPos,DRAWITEMSTRUCT,ODT_COMBOBOX,ODT_BUTTON,ODS_DISABLED,ODS_FOCUS,ODS_NOFOCUSRECT,ODS_SELECTED},
     Input::KeyboardAndMouse::{EnableWindow,VK_HOME,VK_END,VK_NEXT,VK_PRIOR},Shell::{DefSubclassProc,RemoveWindowSubclass,SetWindowSubclass}
 }};
+
+// Use the system chooser for its native selection, dropdown and scrollbar.
+// Activate its manifest on this thread for just the creation of each picker.
+struct PickerContext {
+    handle:windows_sys::Win32::Foundation::HANDLE,
+    cookie:usize,
+}
+
+impl PickerContext {
+    unsafe fn activate() -> Option<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::{
+            Foundation::INVALID_HANDLE_VALUE,
+            System::{
+                ApplicationInstallationAndServicing::{ActivateActCtx,CreateActCtxW,ReleaseActCtx,ACTCTXW},
+                WindowsProgramming::ACTCTX_FLAG_RESOURCE_NAME_VALID,
+            },
+        };
+        let executable=std::env::current_exe().ok()?;
+        let path:Vec<u16>=executable.as_os_str().encode_wide().chain(Some(0)).collect();
+        let source=ACTCTXW {
+            cbSize:std::mem::size_of::<ACTCTXW>() as u32,
+            dwFlags:ACTCTX_FLAG_RESOURCE_NAME_VALID,
+            lpSource:path.as_ptr(),
+            lpResourceName:320usize as *const u16,
+            ..Default::default()
+        };
+        let handle=CreateActCtxW(&source);
+        if handle==INVALID_HANDLE_VALUE {return None}
+        let mut cookie=0;
+        if ActivateActCtx(handle,&mut cookie)==0 {
+            ReleaseActCtx(handle);
+            return None;
+        }
+        Some(Self{handle,cookie})
+    }
+}
+
+impl Drop for PickerContext {
+    fn drop(&mut self) {unsafe {
+        use windows_sys::Win32::System::ApplicationInstallationAndServicing::{DeactivateActCtx,ReleaseActCtx};
+        DeactivateActCtx(0,self.cookie);
+        ReleaseActCtx(self.handle);
+    }}
+}
 
 const VIEW:u16=1900;
 const POM_SIDE:u16=1901;
@@ -58,10 +103,56 @@ struct State{
     view:Cell<HWND>,scale:Cell<f32>,colors:Cell<chrome::Colors>,fonts:Cell<[HFONT;4]>,
     timers:RefCell<Timers>,scroll:Cell<i32>,wheel:super::WheelMotion,on:Cell<bool>,tick:Cell<u32>,last_refresh:Cell<u64>,
     notes:RefCell<Vec<String>>,clips:RefCell<Vec<(String,String)>>,
+    layout_size:Cell<(i32,i32)>,
+    choice_revisions:Cell<Option<(u64,u64)>>,
     choice_labels:[RefCell<Vec<String>>;2],
+    choice_ready:[Cell<bool>;2],
+    large:[RefCell<Option<Box<super::widget_picker::Picker>>>;2],
 }
 impl State{
     fn hwnd(&self,id:u16)->HWND{unsafe{GetDlgItem(self.view.get(),id as i32)}}
+    unsafe fn select_choice(&self,id:u16,index:usize){
+        let hwnd=self.hwnd(id);
+        if SendMessageW(hwnd,CB_GETCURSEL,0,0)!=index as isize{SendMessageW(hwnd,CB_SETCURSEL,index,0);}
+    }
+    unsafe fn set_choices(&self,id:u16,labels:Vec<String>,selected:usize){
+        let slot=usize::from(id==CLIP);
+        let hwnd=self.hwnd(id);
+        let first=!self.choice_ready[slot].get();
+        if let Some(picker)=self.large[slot].borrow().as_ref(){
+            picker.update(labels);self.select_choice(id,selected);
+            if first{chrome::scroll::attach(hwnd,WS_VSCROLL,true);SetWindowSubclass(hwnd,Some(focus_proc),3,self as *const State as usize);self.choice_ready[slot].set(true);}
+            return
+        }
+        let mut previous=self.choice_labels[slot].borrow_mut();
+        if first || *previous!=labels{
+            let prefix=previous.iter().zip(&labels).take_while(|(a,b)|a==b).count();
+            let tail=previous[prefix..].iter().rev().zip(labels[prefix..].iter().rev()).take_while(|(a,b)|a==b).count();
+            let mut info=COMBOBOXINFO{cbSize:std::mem::size_of::<COMBOBOXINFO>() as _,..Default::default()};
+            let list=if GetComboBoxInfo(hwnd,&mut info)!=0{info.hwndList}else{null_mut()};
+            // The native list owns the strings, keyboard search and accessible names.
+            // Fill it directly, before subclassing the newly created picker.
+            let (target,add,insert,delete,init)=if list.is_null(){(hwnd,CB_ADDSTRING,CB_INSERTSTRING,CB_DELETESTRING,CB_INITSTORAGE)}
+                else{(list,LB_ADDSTRING,LB_INSERTSTRING,LB_DELETESTRING,LB_INITSTORAGE)};
+            let added=&labels[prefix..labels.len()-tail];
+            let bytes=added.iter().map(|label|(label.encode_utf16().count()+1)*2).sum::<usize>()+8;
+            SendMessageW(target,init,added.len()+usize::from(first),bytes as isize);
+            for _ in prefix..previous.len()-tail{SendMessageW(target,delete,prefix+1,0);}
+            if first{SendMessageW(target,add,0,windows_sys::w!("Off") as _);}
+            for (i,label) in added.iter().enumerate(){
+                if tail==0{SendMessageW(target,add,0,wide(label).as_ptr() as _);}
+                else{SendMessageW(target,insert,prefix+1+i,wide(label).as_ptr() as _);}
+            }
+            *previous=labels;
+        }
+        drop(previous);
+        self.select_choice(id,selected);
+        if first{
+            chrome::scroll::attach(hwnd,WS_VSCROLL,true);
+            SetWindowSubclass(hwnd,Some(focus_proc),3,self as *const State as usize);
+            self.choice_ready[slot].set(true);
+        }
+    }
     fn px(&self,n:i32)->i32{(n as f32*self.scale.get()).round()as i32}
     fn local(&self,x:i32,y:i32,w:i32,h:i32)->RECT{rect(self.px(x),self.px(y)-self.scroll.get(),self.px(w),self.px(h))}
     fn client(&self)->RECT{let mut r=RECT::default();unsafe{GetClientRect(self.view.get(),&mut r);}r}
@@ -183,9 +274,9 @@ impl State{
 
 pub(super) struct WidgetsPage{state:Box<State>}
 impl WidgetsPage{
-    pub(super) fn new(parent:Handle,font:HFONT)->Self{
+    pub(super) fn new(parent:Handle,font:HFONT,large:[bool;2])->Self{
         let state=Box::new(State{view:Cell::new(null_mut()),scale:Cell::new(1.),colors:Cell::new((0xffffff,0xffffff,0,0)),fonts:Cell::new([font;4]),timers:Default::default(),
-            scroll:Cell::new(0),wheel:Default::default(),on:Cell::new(false),tick:Cell::new(0),last_refresh:Cell::new(0),notes:Default::default(),clips:Default::default(),choice_labels:Default::default()});
+            scroll:Cell::new(0),wheel:Default::default(),on:Cell::new(false),tick:Cell::new(0),last_refresh:Cell::new(0),notes:Default::default(),clips:Default::default(),layout_size:Default::default(),choice_revisions:Default::default(),choice_labels:Default::default(),large:Default::default(),choice_ready:Default::default()});
         let viewport=add(parent,"STATIC","Timer and side widget settings",VIEW,WS_VSCROLL|WS_CLIPCHILDREN,WS_EX_CONTROLPARENT,font);
         state.view.set(viewport);show(viewport,false);
         let data=state.as_ref()as *const State as usize;unsafe{SetWindowSubclass(viewport,Some(view_proc),1,data);}
@@ -196,29 +287,33 @@ impl WidgetsPage{
             let label=matches!(id,NOTE_LABEL|CLIP_LABEL);let combo=matches!(id,NOTE|CLIP);let check=matches!(id,POM_SIDE|WATCH_SIDE);
             let class=if label{"STATIC"}else if combo{"COMBOBOX"}else{"BUTTON"};
             let style=if label{0}else if combo{WS_TABSTOP|WS_VSCROLL|(CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS) as u32}else if check{WS_TABSTOP|BS_AUTOCHECKBOX as u32}else{WS_TABSTOP|BS_OWNERDRAW as u32};
-            let handle=add(viewport,class,name,id,style,0,font);
-            unsafe{SetWindowSubclass(handle,Some(focus_proc),3,data);}
+            let handle=if combo{unsafe{
+                let stock=PickerContext::activate();
+                let slot=usize::from(id==CLIP);
+                let virtual_picker=if stock.is_some() && large[slot]{super::widget_picker::Picker::create(viewport,id,name,style)}else{None};
+                if let Some((hwnd,picker))=virtual_picker{*state.large[slot].borrow_mut()=Some(picker);hwnd}
+                else{CreateWindowExW(0,windows_sys::w!("COMBOBOX"),wide(name).as_ptr(),WS_CHILD|style,0,0,0,0,viewport,id as usize as _,null_mut(),null())}
+            }}else{add(viewport,class,name,id,style,0,font)};
+            if !combo{unsafe{SetWindowSubclass(handle,Some(focus_proc),3,data);}}
             if !label&&!combo&&!check{chrome::install_button(handle);}
         }
         Self{state}
     }
     fn choices(&self,ui:&Ui){
         let state=&self.state;
+        let revisions=(ui.records.preview_revision(),ui.records.clipboard_revision());
+        let note_id=core::setting(ui,"noteWidget","");
+        let pinned=ui.records.get("clipboard_widget").and_then(|v|v.first());
+        if state.choice_revisions.replace(Some(revisions))==Some(revisions){
+            // Pinning an existing note changes settings without changing the collection.
+            let note=state.notes.borrow().iter().position(|id|id==note_id).map_or(0,|i|i+1);
+            let clip=pinned.and_then(|row|state.clips.borrow().iter().position(|(kind,value)|row_field(row,0)==kind && row_field(row,1)==value)).map_or(0,|i|i+1);
+            unsafe{state.select_choice(NOTE,note);state.select_choice(CLIP,clip);}
+            return
+        }
         let notes=ui.records.get("notes").into_iter().flatten().filter(|r|r.len()>=7).collect::<Vec<_>>();
         let clips=ui.records.get("clipboard").into_iter().flatten().filter(|r|r.len()>=2).collect::<Vec<_>>();
-        let note_id=core::setting(ui,"noteWidget","");let pinned=ui.records.get("clipboard_widget").and_then(|v|v.first());
-        let fill=|id:u16,labels:Vec<String>,index:usize|unsafe{
-            let box_=state.hwnd(id);
-            let cached=&state.choice_labels[usize::from(id==CLIP)];
-            if *cached.borrow()==labels && SendMessageW(box_,CB_GETCOUNT,0,0)==(labels.len()+1) as isize {
-                if SendMessageW(box_,CB_GETCURSEL,0,0)!=index as isize{SendMessageW(box_,CB_SETCURSEL,index,0);}
-                return
-            }
-            SendMessageW(box_,WM_SETREDRAW,0,0);SendMessageW(box_,CB_RESETCONTENT,0,0);SendMessageW(box_,CB_ADDSTRING,0,wide("Off").as_ptr()as _);
-            for label in &labels{SendMessageW(box_,CB_ADDSTRING,0,wide(label).as_ptr()as _);}
-            cached.replace(labels);
-            SendMessageW(box_,CB_SETCURSEL,index,0);SendMessageW(box_,WM_SETREDRAW,1,0);InvalidateRect(box_,null(),0);
-        };
+        let fill=|id,labels,index|unsafe{state.set_choices(id,labels,index)};
         let note=notes.iter().position(|r|row_field(r,0)==note_id).map_or(0,|i|i+1);
         let clip=clips.iter().position(|r|pinned.is_some_and(|p|row_field(p,0)==row_field(r,0)&&row_field(p,1)==row_field(r,1))).map_or(0,|i|i+1);
         fill(NOTE,notes.iter().map(|r|if r[1].is_empty(){"Untitled note".into()}else{short(&r[1])}).collect(),note);
@@ -233,11 +328,14 @@ impl WidgetsPage{
         let interval=if times.watch>0{100}else if times.end>0{500}else{0};
         unsafe{
             for(id,on)in[(POM_SIDE,core::widget_enabled(ui,"pomWidget","pomEnd")),(WATCH_SIDE,core::widget_enabled(ui,"watchWidget","watchStart"))]{
-                SendMessageW(s.hwnd(id),BM_SETCHECK,usize::from(on),0);
+                let checkbox=s.hwnd(id);
+                if SendMessageW(checkbox,BM_GETCHECK,0,0)!=on as isize{
+                    SendMessageW(checkbox,BM_SETCHECK,usize::from(on),0);
+                }
             }
             EnableWindow(s.hwnd(LAP),i32::from(times.watch>0));
-            label(s.hwnd(POM),if times.end>0{"Pause Pomodoro"}else{"Start Pomodoro"});
-            label(s.hwnd(WATCH),if times.watch>0{"Pause stopwatch"}else{"Start stopwatch"});
+            caption(s.hwnd(POM),if times.end>0{"Pause Pomodoro"}else{"Start Pomodoro"});
+            caption(s.hwnd(WATCH),if times.watch>0{"Pause stopwatch"}else{"Start stopwatch"});
             if s.tick.replace(interval)!=interval{
                 KillTimer(s.view.get(),1);
                 if interval>0{SetTimer(s.view.get(),1,interval,None);}
@@ -248,17 +346,28 @@ impl WidgetsPage{
     pub(super) fn layout(&self,ui:&Ui,on:bool,bounds:RECT){
         let s=&self.state;let was=s.on.replace(on);let hwnd=s.view.get();
         if !on{if was{s.wheel.reset();unsafe{KillTimer(hwnd,1);}s.tick.set(0);}show(hwnd,false);return;}
-        s.scale.set(ui.scale());s.colors.set(ui.appearance);
+        if !was{self.choices(ui);}
+        let scale_changed=s.scale.replace(ui.scale())!=ui.scale();s.colors.set(ui.appearance);
         let fonts=[ui.fonts[0],ui.fonts[1],ui.fonts[8],ui.fonts[9]];
-        if s.fonts.replace(fonts)!=fonts{unsafe{
+        let fonts_changed=s.fonts.replace(fonts)!=fonts;
+        if fonts_changed{unsafe{
             let mut child=GetTopWindow(hwnd);while !child.is_null(){SendMessageW(child,WM_SETFONT,fonts[0]as usize,0);child=GetWindow(child,GW_HWNDNEXT);}
         }}
         pos(hwnd,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top);
         let height=(bounds.bottom-bounds.top).max(1);let max=s.px(CONTENT_HEIGHT);
-        s.scroll.set(if was{s.scroll.get().min((max-height).max(0))}else{0});
-        unsafe{let mut info=SCROLLINFO{cbSize:std::mem::size_of::<SCROLLINFO>()as u32,fMask:SIF_RANGE|SIF_PAGE|SIF_POS,nMin:0,nMax:max-1,nPage:height as u32,nPos:s.scroll.get(),..Default::default()};SetScrollInfo(hwnd,SB_VERT,&mut info,1);}
-        for id in [NOTE,CLIP]{unsafe{SendMessageW(s.hwnd(id),CB_SETITEMHEIGHT,usize::MAX,s.px(21)as _);}}
-        s.place();if !was{self.choices(ui);}self.sync(ui);show(hwnd,true);
+        let scroll=if was{s.scroll.get().min((max-height).max(0))}else{0};
+        let scroll_changed=s.scroll.replace(scroll)!=scroll;
+        let size=(bounds.right-bounds.left,height);
+        let resized=s.layout_size.replace(size)!=size;
+        if resized || scroll_changed || scale_changed || fonts_changed{
+            unsafe{
+                let info=SCROLLINFO{cbSize:std::mem::size_of::<SCROLLINFO>()as u32,fMask:SIF_RANGE|SIF_PAGE|SIF_POS,nMin:0,nMax:max-1,nPage:height as u32,nPos:scroll,..Default::default()};
+                SetScrollInfo(hwnd,SB_VERT,&info,1);
+                for id in [NOTE,CLIP]{SendMessageW(s.hwnd(id),CB_SETITEMHEIGHT,usize::MAX,s.px(21)as _);}
+            }
+            s.place();
+        }
+        self.sync(ui);show(hwnd,true);
     }
     pub(super) fn paint(&self,ui:&Ui,dc:HDC,bounds:RECT){
         if self.state.on.get(){fill(dc,bounds,ui.appearance.0);}
@@ -267,7 +376,10 @@ impl WidgetsPage{
     pub(super) fn command(ui:&mut Ui,id:u16,code:u16)->bool{
         if !(1900..=1960).contains(&id)||ui.page!="widgets"{return false;}
         if id==REFRESH{ui.widgets_page().sync(ui);return true;}
-        if matches!(id,NOTE|CLIP)&&code==CBN_DROPDOWN as u16{ui.widgets_page().choices(ui);return true;}
+        if matches!(id,NOTE|CLIP)&&code==CBN_DROPDOWN as u16{
+            ui.widgets_page().choices(ui);
+            return true;
+        }
         if matches!(id,NOTE|CLIP)&&code!=CBN_SELCHANGE as u16{return true;}
         if !matches!(id,NOTE|CLIP)&&code!=BN_CLICKED as u16{return false;}
         let result=if matches!(id,NOTE|CLIP|POM_SIDE|WATCH_SIDE){Self::change_side(ui,id)}else{
@@ -360,9 +472,12 @@ unsafe fn print_children(h:HWND,dc:HDC){
     while !child.is_null(){
         if GetWindowLongW(child,GWL_STYLE)as u32&WS_VISIBLE!=0{
             let mut r=RECT::default();GetWindowRect(child,&mut r);let mut origin=POINT{x:r.left,y:r.top};ScreenToClient(h,&mut origin);
-            let save=SaveDC(dc);IntersectClipRect(dc,origin.x,origin.y,origin.x+r.right-r.left,origin.y+r.bottom-r.top);
-            OffsetViewportOrgEx(dc,origin.x,origin.y,null_mut());
-            SendMessageW(child,WM_PRINT,dc as _,(PRF_CLIENT|PRF_ERASEBKGND|PRF_NONCLIENT)as _);RestoreDC(dc,save);
+            let save=SaveDC(dc);
+            if IntersectClipRect(dc,origin.x,origin.y,origin.x+r.right-r.left,origin.y+r.bottom-r.top)!=windows_sys::Win32::Graphics::Gdi::NULLREGION{
+                OffsetViewportOrgEx(dc,origin.x,origin.y,null_mut());
+                SendMessageW(child,WM_PRINT,dc as _,(PRF_CLIENT|PRF_ERASEBKGND|PRF_NONCLIENT)as _);
+            }
+            RestoreDC(dc,save);
         }
         child=GetWindow(child,GW_HWNDNEXT);
     }
@@ -401,5 +516,5 @@ unsafe extern "system" fn view_proc(h:HWND,msg:u32,wp:usize,lp:isize,sub:usize,d
     DefSubclassProc(h,msg,wp,lp)
 }
 impl Drop for WidgetsPage{
-    fn drop(&mut self){unsafe{if IsWindow(self.state.view.get())!=0{DestroyWindow(self.state.view.get());}}}
+    fn drop(&mut self){for picker in &self.state.large{picker.borrow_mut().take();}unsafe{if IsWindow(self.state.view.get())!=0{DestroyWindow(self.state.view.get());}}}
 }
