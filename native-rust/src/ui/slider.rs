@@ -3,7 +3,7 @@ use super::*;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::Controls::{
     CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, NMCUSTOMDRAW,
-    NMHDR, NM_CUSTOMDRAW, TBCD_TICS, TBM_CLEARTICS, TBM_GETCHANNELRECT, TBM_GETNUMTICS,
+    NMHDR, NM_CUSTOMDRAW, TBCD_CHANNEL, TBCD_THUMB, TBCD_TICS, TBM_CLEARTICS, TBM_GETCHANNELRECT, TBM_GETNUMTICS,
     TBM_GETTHUMBLENGTH, TBM_GETTHUMBRECT, TBM_GETTICPOS, TBM_SETPAGESIZE, TBM_SETPOS,
     TBM_SETRANGEMAX, TBM_SETTHUMBLENGTH, TBM_SETTIC,
 };
@@ -37,7 +37,7 @@ pub(crate) unsafe fn draw_ticks(owner: Handle, notification: isize) -> isize {
     if header.code != NM_CUSTOMDRAW { return 0 }
     let draw = &*(notification as *const NMCUSTOMDRAW);
     if draw.dwDrawStage == CDDS_PREPAINT { return CDRF_NOTIFYITEMDRAW as isize }
-    if draw.dwDrawStage != CDDS_ITEMPREPAINT || draw.dwItemSpec != TBCD_TICS as usize { return 0 }
+    if draw.dwDrawStage != CDDS_ITEMPREPAINT { return 0 }
     let Some(paint) = NATIVE_COLORS.get().filter(|p| p.owner == owner) else { return 0 };
 
     // The classic trackbar paints black ticks even on a dark Buddy background.
@@ -47,6 +47,26 @@ pub(crate) unsafe fn draw_ticks(owner: Handle, notification: isize) -> isize {
     SendMessageW(slider, TBM_GETCHANNELRECT, 0, &mut channel as *mut _ as _);
     SendMessageW(slider, TBM_GETTHUMBRECT, 0, &mut thumb as *mut _ as _);
     let height = (thumb.bottom - thumb.top).max(1);
+    let (_, field, ink, accent) = paint.colors;
+    let active = windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(slider) != 0;
+    let rail = chrome::mix(field, ink, 78);
+    let knob = if active {accent} else {rail};
+    if draw.dwItemSpec == TBCD_CHANNEL as usize {
+        if channel.right <= channel.left {return CDRF_SKIPDEFAULT as isize}
+        let middle = (thumb.top + thumb.bottom) / 2;
+        let thickness = (height / 4).max(2);
+        let groove = chrome::rect(channel.left, middle - thickness / 2, channel.right - channel.left, thickness);
+        chrome::panel(draw.hdc, groove, thickness / 2, rail, rail);
+        let filled = RECT {right: ((thumb.left+thumb.right)/2).clamp(groove.left,groove.right), ..groove};
+        if filled.right > filled.left {chrome::panel(draw.hdc, filled, thickness / 2, knob, knob);}
+        return CDRF_SKIPDEFAULT as isize
+    }
+    if draw.dwItemSpec == TBCD_THUMB as usize {
+        let focused = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() == slider;
+        chrome::panel(draw.hdc, thumb, (thumb.right-thumb.left)/2, knob, if focused {ink} else {knob});
+        return CDRF_SKIPDEFAULT as isize
+    }
+    if draw.dwItemSpec != TBCD_TICS as usize {return 0}
     let top = thumb.bottom + (height / 8).max(1);
     let length = (height / 4).max(2);
     let color = chrome::muted(paint.colors);

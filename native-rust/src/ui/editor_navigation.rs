@@ -106,7 +106,7 @@ mod tests {
             island::configure(layout,true);island::request(true,true);ui.expanded=true;
             crate::WINDOW.with(|w|*w.borrow_mut()=Some(ui));
             ShowWindow(root,SW_SHOW);
-            for (page,fields) in [("notes",&[inline_images::NOTE_EDITOR as i32][..]),("rewrite",&[3305,3306]),("ocr",&[103]),("media",&[103]),("diagnostics",&[103])]{
+            for (page,fields) in [("notes",&[inline_images::NOTE_EDITOR as i32][..]),("rewrite",&[3305,3306]),("ocr",&[103])]{
                 crate::with_ui(|u|u.navigate(page));
                 for &id in fields {
                     let edit=GetDlgItem(root,id);assert_ne!(GetWindowLongW(edit,GWL_STYLE) as u32 & WS_VISIBLE,0,"{page} visible");
@@ -140,6 +140,19 @@ mod tests {
                     key(root,VK_TAB,Some(VK_CONTROL));assert_eq!(GetFocus(),source);
                     assert_eq!(window_text(source,32),"\t","standard multiline fields retain native Ctrl+Tab indentation");
                 }
+            }
+            // These pages have dedicated action controls. Tab should reach a usable
+            // button and skip the former generic multiline field.
+            for (page,pane_id,button_id) in [("media",0,3524),("diagnostics",3700,3701)] {
+                crate::with_ui(|u|u.navigate(page));
+                assert_eq!(GetWindowLongW(GetDlgItem(root,103),GWL_STYLE) as u32 & WS_VISIBLE,0);
+                let parent=if pane_id==0{root}else{GetDlgItem(root,pane_id)};
+                let button=GetDlgItem(parent,button_id);
+                assert_ne!(GetWindowLongW(button,GWL_STYLE) as u32 & WS_VISIBLE,0);
+                let previous=GetNextDlgTabItem(root,button,1);
+                assert!(!previous.is_null() && previous!=button);
+                SetFocus(previous);key(root,VK_TAB,None);assert_eq!(GetFocus(),button,"{page} keyboard entry");
+                key(root,VK_TAB,Some(VK_SHIFT));assert_eq!(GetFocus(),previous,"{page} keyboard exit");
             }
             // Clipboard/formatting/image and pinned-widget keyboard workflows
             // have separate private-desktop tests; this hook is main-island only.

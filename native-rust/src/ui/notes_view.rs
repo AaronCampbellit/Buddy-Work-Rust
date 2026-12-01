@@ -102,7 +102,7 @@ impl Ui {
         let p = |n: i32| (n as f32 * self.scale()).round() as i32;
         let area = RECT { left: island.left+p(30), right: island.right-p(30), top: island.top+p(88), bottom: island.bottom-p(17) };
         let available = (area.right-area.left).max(0);
-        let side_width = ((available as f32 * (0.58 / 2.18)).round() as i32).max(p(180)).min(available);
+        let side_width = ((available as f32 * (0.58 / 2.18)).round() as i32).max(p(222)).min(available);
         let sidebar = RECT { right: area.left+side_width, ..area };
         let add = rect(sidebar.right-p(10+89), area.top, p(89), p(29));
         let search = RECT { right: add.left-p(6), bottom: area.top+p(29), ..area };
@@ -305,7 +305,6 @@ impl Ui {
         let hot = chrome::hovered(di.hwndItem) || di.itemState & ODS_SELECTED != 0;
         let face = if hot {mix(bg,ink,23)} else if id == SCHEDULE {control(self.appearance)} else {bg};
         fill(dc,r,bg);
-        if id==MORE_GO && !hot && !focus && self.last_removed.is_none() { return true; }
         panel(dc,r,p(6),face,if focus {accent} else if id==SCHEDULE||id==DISMISS {edge} else {face});
         let cy = (r.top+r.bottom)/2;
         let glyph = match id { CLOSE=>Icon::Close, SCHEDULE=>Icon::Bell, DISMISS=>Icon::BellOff, _=>Icon::More };

@@ -143,7 +143,7 @@ impl State{
         handle
     }
     fn set_enabled(&self,id:u16,enabled:bool){unsafe{EnableWindow(self.hwnd(id),enabled as _);}}
-    fn set_cue(&self,id:u16,cue:&str){unsafe{SendMessageW(self.hwnd(id),0x1501,1,wide(cue).as_ptr()as _);}}
+    fn set_cue(&self,id:u16,cue:&str){chrome::edit_menu::set_cue(self.hwnd(id),cue,true);}
     fn reload(&self,ui:&Ui)->bool{
         let page=self.page.get();let sections:&[&'static str]=if shelf(page){&["files","quick"]}else if page=="clipboard"{&["clipboard"]}else{&["downloads"]};
         let query=self.query.borrow().trim().to_lowercase();let mut counts=[0;6];let mut cards=Vec::new();let mut can_clear=false;let mut active=0;

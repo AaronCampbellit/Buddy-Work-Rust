@@ -332,7 +332,7 @@ fn settings_rows(ui:&Ui){ui.set_rows(&OPTIONS.iter().map(|&(k,n,d,_)|format!("{}
 fn settings(ui:&mut Ui,key:&str)->Result<String,String>{
     if key=="compact"{shell::expand(ui,false);return Ok(String::new())}
     if key=="hide"{shell::hide_temporarily(ui);return Ok(String::new())}
-    if key=="defaults"{if !shell::confirm(ui,"Reset appearance and island preferences?"){return Ok(String::new())}for &(k,_,_,_) in OPTIONS{if k=="autostart"{shell::autostart(ui,false)?;}if let Some(s)=ui.records.get_mut("settings"){s.retain(|r|show(r,0)!=k);}}ui.save()?;ui.reorder_navigation();shell::position(ui);settings_rows(ui);return Ok("Settings reset.".into())}
+    if key=="defaults"{if !shell::confirm(ui,"Reset Buddy’s appearance, island, notification and startup settings?"){return Ok(String::new())}if !ui.isolated{shell::autostart(ui,false)?;}for &(k,_,_,_) in OPTIONS{if let Some(s)=ui.records.get_mut("settings"){s.retain(|r|show(r,0)!=k);}}ui.save()?;ui.reorder_navigation();shell::position(ui);settings_rows(ui);return Ok("Settings reset.".into())}
     if key=="display"{let monitors=shell::screens();if monitors.is_empty(){return Err("No attached display was reported.".into())}let old=setting(ui,"display","primary");let i=monitors.iter().position(|m|m.0==old).map(|i|(i+1)%monitors.len()).unwrap_or(0);shell::remember_display(ui,&monitors[i].0);shell::position(ui);settings_rows(ui);ui.save()?;return Ok("Display changed.".into())}
     let n=ui.selected().unwrap_or(0);let &(k,name,default,format)=OPTIONS.get(n).ok_or("Select a setting.")?;
     if key=="select"{ui.set_input(setting(ui,k,default));ui.set_detail(&format!("{}\r\n{}",name,format));return Ok(String::new())}

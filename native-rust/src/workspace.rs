@@ -399,7 +399,9 @@ fn run_action(ui:&mut Ui,page:&str,action:&str,card:Option<usize>,visible_page:&
             "Download history cleared.".into()
         }
         "capture" if page=="clipboard"=>{if let Some(clip)=platform::read_clip(hwnd,false)?{remember(ui,clip)?;}"Clipboard checked.".into()}
-        "paste" if page=="markup"=>{let Some(Clip::Image(img))=platform::read_clip(hwnd,true)? else{return Err("Copy an image first.".into())};remember(ui,Clip::Image(img))?;let id=get(&ui.records["clipboard"][0],1).to_owned();view_image(ui,&id)?;return Ok("Editor opened.".into());}
+        "paste" if page=="markup"=>{let Some(Clip::Image(img))=platform::read_clip(hwnd,true)? else{return Err("Copy an image first.".into())};remember(ui,Clip::Image(img))?;
+            let id=get(&ui.records["clipboard"][0],1).to_owned();render(ui,page);
+            view_image(ui,&id)?;return Ok("Editor opened.".into());}
         "import" if page=="markup"=>{let Some(p)=platform::choose_files(hwnd,false,false)?.into_iter().next() else{return Ok("Canceled.".into());};import_file(ui,&p)?;return Ok("Editor opened.".into());}
         "pin"=>{let(i,_)=current(ui)?;persist_rows(ui,"clipboard",|rows|{let r=&mut rows[i];r.resize(6,String::new());r[3]=if r[3]=="1"{"0"}else{"1"}.into();})?;"Pin updated.".into()}
         "widget"=>{let(_,r)=current(ui)?;persist_rows(ui,"clipboard_widget",|v|*v=vec![r])?;"Clipboard widget updated.".into()}

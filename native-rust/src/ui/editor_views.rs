@@ -68,6 +68,10 @@ impl Ui{
         pane.page.set("rewrite");pane.syncing.set(true);label(pane.h(SOURCE),value);label(pane.h(RESULT),"");pane.syncing.set(false);
         pane.fixed.set(true);unsafe{SendMessageW(pane.h(SOURCE),0x00cf,1,0);}self.layout();
     }
+    pub(crate) fn choose_rewrite_model(&self,models:&[String])->Option<String>{
+        let pane=self.editor_views.get()?;
+        self.choose(pane.h(OPTIONS),models).and_then(|i|models.get(i)).cloned()
+    }
     pub(crate) fn editor_rewrite_result(&self,value:&str){
         if let Some(pane)=self.editor_views.get(){if self.page=="rewrite"{label(pane.h(RESULT),value);}}
     }
@@ -216,9 +220,16 @@ impl Ui{
         match id{
             BACK=>self.switch_page("clipboard"),
             TONE=>{if let Some(index)=self.choose(s.h(id),&LABELS.iter().map(|v|v.to_string()).collect::<Vec<_>>()){s.preset.set(index);self.layout();}}
-            OPTIONS=>{let options=[("result","Show last rewrite"),("status","Check sign-in"),("login","Sign in"),("models","List models"),("settings","Rewrite settings")];
+            OPTIONS=>{let options=[("result","Show last rewrite"),("status","Check sign-in"),("login","Sign in"),("models","Choose model"),("settings","Rewrite settings")];
                 if let Some(i)=self.choose(s.h(id),&options.iter().map(|v|v.1.to_string()).collect::<Vec<_>>()){let key=options[i].0;
-                    if key=="settings"{self.switch_page("settings")}else{self.run_action(key);if key=="result"{self.editor_rewrite_result(&self.detail());self.layout();}}}}
+                    match key {
+                        "settings"=>self.open_rewrite_settings(),
+                        "result"=>{match activity::action(self,"rewrite","result"){
+                            Ok(message)=>{self.editor_rewrite_result(&self.detail());self.status(&message);}
+                            Err(e)=>self.error(&e),
+                        }self.layout();}
+                        _=>self.run_action(key),
+                    }}}
             SUBMIT if page=="rewrite"=>{let key=PRESETS[s.preset.get()];self.set_detail(&window_text(s.h(SOURCE),256*1024));self.set_input(&window_text(s.h(PRESET),1000));self.run_action(key);}
             COPY if page=="rewrite"=>{let result=window_text(s.h(RESULT),256*1024);if let Err(e)=workspace::copy_editor_text(self,&result){self.error(&e)}else{self.status("Rewrite copied.");self.layout();}}
             FILE=>self.run_action(if page=="ocr"{"file"}else{"import"}),

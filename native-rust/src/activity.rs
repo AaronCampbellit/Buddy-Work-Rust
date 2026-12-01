@@ -8,6 +8,7 @@ use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTIT
 use windows::core::HSTRING;
 use crate::Ui;
 mod cli;
+pub(crate) mod diagnostics;
 mod update;
 
 type Outcome = Result<View, String>;
@@ -28,6 +29,7 @@ struct Activity {
     cleared_notifications:BTreeSet<String>,
     diagnostic_samples: Vec<String>,
     diagnostic_folder: Option<PathBuf>,
+    last_capture: String,
     rewrite_cancel: Option<Arc<AtomicBool>>,
     rewrite_source: Option<String>,
     ticks: u64,
@@ -127,7 +129,7 @@ pub fn render(ui: &mut Ui, page: &str) -> String {
     if !data.detail.is_empty() { ui.set_detail(&data.detail); }
     if page=="rewrite" {ui.set_input(&setting(ui,"rewrite-instruction",""));}
     match page {
-        "media" => "Refresh to see the current track. Enter a time in seconds to seek.".into(),
+        "media" => {let _=media_command("refresh",0);String::new()},
         "notifications" => format!("Notification previews {}. Privacy: {}.",setting(ui,"notificationPreview","on"),setting(ui,"notificationPrivacy","title")),
         "rewrite" => format!("Enter the text below. For a custom rewrite, put the instruction in the first field. Selecting a rewrite sends that text through your signed-in Codex CLI. Model: {}. Effort: {}.",setting(ui,"rewrite-model","default"),setting(ui,"rewrite-effort","default")),
         "diagnostics" => "The local report records process memory, CPU and handles once a second.".into(),
@@ -226,12 +228,25 @@ pub fn action(ui: &mut Ui, page: &str, name: &str) -> Result<String,String> {
         _=>Ok(String::new())
     }
 }
+pub(crate) fn capture_feedback() -> (String, bool) {
+    let state = state();
+    if state.diagnostic_folder.is_some() {
+        return (format!("Capturing… {} of 15 samples", state.diagnostic_samples.len()), true);
+    }
+    (state.last_capture.clone(), false)
+}
+pub(crate) fn checking_for_update() -> bool { state().busy.contains("diagnostics") }
 pub(crate) fn update_feedback() -> (String, Option<String>) {
     let s = state();
     if s.busy.contains("diagnostics") {
         return ("Checking for updates…".into(), None);
     }
     s.cache.get("diagnostics").map(|view| (view.status.clone(), view.url.clone())).unwrap_or_default()
+}
+pub(crate) fn rewrite_feedback()->String{
+    let s=state();
+    if s.busy.contains("rewrite"){return "Waiting for the Codex CLI…".into()}
+    s.cache.get("rewrite").map(|view|view.status.clone()).unwrap_or_default()
 }
 pub(crate) fn rewrite_busy()->bool{state().busy.contains("rewrite")}
 pub fn set_rewrite_draft(ui:&mut Ui,text:&str) {
@@ -268,12 +283,19 @@ fn report(folder:&Path,samples:&[String])->Result<String,String> {
     use std::io::Write;
     fs::create_dir_all(folder).map_err(|e|e.to_string())?;
     let path=folder.join(format!("performance-{}.csv",stamp()));
-    let mut file=fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|e.to_string())?;
-    writeln!(file,"unix_ms,private_bytes,working_set_bytes,cpu_total_ms,handles").and_then(|()|writeln!(file,"{}",samples.join("\r\n"))).map_err(|e|e.to_string())?;
+    let pending=path.with_extension("csv.tmp");
+    let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&pending).map_err(|e|e.to_string())?;
+    let write=writeln!(file,"unix_ms,private_bytes,working_set_bytes,cpu_total_ms,handles")
+        .and_then(|()|writeln!(file,"{}",samples.join("\r\n"))).and_then(|()|file.flush());
+    drop(file);
+    if let Err(error)=write.and_then(|()|fs::rename(&pending,&path)){
+        let _=fs::remove_file(&pending);
+        return Err(error.to_string());
+    }
     Ok("Saved 15 samples to the local diagnostics folder.".into())
 }
 pub fn tick(ui: &mut Ui) {
-    let (poll,mut completed)={
+    let (poll,mut completed,capturing)={
         let mut s=state();
         let privacy=setting(ui,"notificationPrivacy","title");
         if s.privacy!=privacy {
@@ -282,6 +304,7 @@ pub fn tick(ui: &mut Ui) {
         }
         if setting(ui,"notificationPreview","on")!="on"{s.compact=None;}
         s.ticks=s.ticks.wrapping_add(1);
+        let capturing = s.diagnostic_folder.is_some();
         if let Some(folder)=s.diagnostic_folder.clone() {
             match sample() {
                 Ok(line)=>{s.diagnostic_samples.push(line);
@@ -293,7 +316,7 @@ pub fn tick(ui: &mut Ui) {
                 Err(e)=>{s.done.push_back(("capture",Err(e)));s.diagnostic_folder=None;}
             }
         }
-        (s.ticks%5==2,std::mem::take(&mut s.done))
+        (s.ticks%5==2,std::mem::take(&mut s.done),capturing)
     };
     if poll && !ui.isolated {
         if matches!(ui.page,"media"|"home") && !state().busy.contains("media") {let _=job("media",|| media("refresh",0).map_err(werr));}
@@ -317,7 +340,7 @@ pub fn tick(ui: &mut Ui) {
         let mut view=result.unwrap_or_else(|e|View::status(&e));
         let mut toast=None;
         let mut source_text=None;
-        let home_media=key=="media" && ui.page=="home" && ui.expanded;
+        let home_media=key=="media" && matches!(ui.page,"home"|"media") && ui.expanded;
         let previous_media=if home_media{media_details()}else{None};
         let mut view_changed=true;
         {
@@ -349,7 +372,7 @@ pub fn tick(ui: &mut Ui) {
             if key=="notifications" {
                 view_changed=s.cache.get(key).is_none_or(|old|old.notifications!=view.notifications || old.status!=view.status);
             }
-            if key!="capture" {s.cache.insert(key.into(),view.clone());}
+            if key=="capture" {s.last_capture=view.status.clone();} else {s.cache.insert(key.into(),view.clone());}
         }
         if let Some(t)=toast {if setting(ui,"notificationPreview","on")=="on" {
             let seconds=setting(ui,"notificationDuration","12").parse::<u64>().unwrap_or(12).clamp(10,30);
@@ -361,7 +384,7 @@ pub fn tick(ui: &mut Ui) {
         if home_media {
             let current=media_details();
             if current.is_some()!=previous_media.is_some(){ui.layout();}
-            else if current!=previous_media{ui.refresh_home_media();}
+            else if current!=previous_media || (ui.page=="media" && current.is_none()){ui.refresh_home_media();}
         }
         if ui.page==key || (ui.page=="diagnostics" && key=="capture") {
             if (success || key=="notifications") && key!="capture" && view_changed {
@@ -372,9 +395,17 @@ pub fn tick(ui: &mut Ui) {
                     } else {ui.set_detail(&view.detail);if key=="rewrite"&&source_text.is_some(){ui.editor_rewrite_result(&view.detail);}}
                 }
             }
-            ui.status(&view.status);if key=="rewrite"{ui.layout();}
+            ui.status(&view.status);
+            if key=="rewrite" && ui.page=="rewrite" && ui.expanded && !view.rows.is_empty(){
+                if let Some(model)=ui.choose_rewrite_model(&view.rows){
+                    match set(ui,"rewrite-model",&model){Ok(_)=>ui.status(&format!("Using {model}.")),Err(e)=>ui.error(&e)}
+                }
+            }
+            if key=="capture" {ui.reload_diagnostic_report();}
+            if key=="rewrite" || ui.page=="diagnostics" {ui.layout();}
         }
     }
+    if capturing && matches!(ui.page, "settings" | "diagnostics") && ui.expanded { ui.layout(); }
     crate::ui::refresh_notification_popup();
 }
 
@@ -397,6 +428,10 @@ pub(crate) fn notice_entries()->Vec<(String,String)>{
 }
 pub(crate) fn has_media_session()->bool{state().cache.get("media").is_some_and(|v|v.media_playing.is_some())}
 pub(crate) fn notice_titles()->Vec<String>{state().cache.get("notifications").map(|v|v.rows.clone()).unwrap_or_default()}
+pub(crate) fn media_availability()->String{
+    state().cache.get("media").map(|v|v.status.clone()).filter(|s|!s.is_empty() && s!="No Windows media session is active.")
+        .unwrap_or_else(||"Play audio or video in a Windows media app.".into())
+}
 pub(crate) fn media_details()->Option<(String,String,i64,i64,bool,Transport)>{
     let s=state();let v=s.cache.get("media")?;let playing=v.media_playing?;
     let artist=[v.rows.get(1).map(String::as_str).unwrap_or(""),v.status.as_str()].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -483,7 +518,15 @@ mod tests {
             assert_eq!(IsWindowEnabled(play),0);
             state().done.push_back(("media",Ok(View::default())));tick(&mut ui);
             assert_eq!(GetWindowLongW(seek,GWL_STYLE) as u32 & WS_VISIBLE,0);
-            state().cache.remove("media");drop(ui);DestroyWindow(h);
+            state().busy.insert("media"); // Keep the automatic refresh inside this fixture.
+            ui.navigate("media");
+            let refresh=GetDlgItem(h,3524);
+            assert_ne!(refresh,seek);
+            assert_eq!(crate::ui::window_text(refresh,64),"Refresh media");
+            assert_eq!(crate::ui::window_text(GetDlgItem(h,3525),64),"No active playback");
+            assert_ne!(GetWindowLongW(refresh,GWL_STYLE) as u32 & WS_VISIBLE,0);
+            assert_eq!(GetWindowLongW(GetDlgItem(h,300),GWL_STYLE) as u32 & WS_VISIBLE,0);
+            state().busy.remove("media");state().cache.remove("media");drop(ui);DestroyWindow(h);
         });
     }
     #[test]

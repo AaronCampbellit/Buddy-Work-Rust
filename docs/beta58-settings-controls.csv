@@ -1,0 +1,61 @@
+Section,Control,Result,Matching receipts,Scope
+Navigation,General,Verified,2,Native category button 3200
+Navigation,Appearance,Verified,1,Native category button 3201
+Navigation,Island,Verified,1,Native category button 3202
+Navigation,Notifications,Verified,1,Native category button 3203
+Navigation,AI Rewrite,Verified,1,Native category button 3204
+Navigation,Saved files,Verified,1,Native category button 3205
+Navigation,Reset settings — No,Verified,1,Leave edited duration intact
+Navigation,Reset settings — Yes,Verified,1,Remove synthetic preference values
+General,Launch at login,Verified,1,Check startup executable and removal using a disposable redirected HKCU
+General,Capture 15 seconds,Verified,1,"Generate CSV from native process counters, with capture button disabled during collection"
+General,Open reports folder,Verified,1,Record report-folder path at shell handoff
+General,Check now,Verified,1,Run worker using a local synthetic release response
+General,Open download,Verified,1,Record the synthetic release URL at the shell handoff
+Shared,Notification access,Verified,1,Record Windows Settings URI with a fixture recording that access is already granted
+Appearance,Accent,Verified,1,Select RGB in Windows color dialog and reopen encrypted settings
+Appearance,Main background,Verified,1,Select RGB in Windows color dialog and reopen encrypted settings
+Appearance,Secondary background,Verified,1,Select RGB in Windows color dialog and reopen encrypted settings
+Appearance,Text,Verified,1,Select RGB in Windows color dialog and reopen encrypted settings
+Appearance,Use theme colors,Verified,1,Remove all four overrides
+Appearance,Outside reorder boundary 3606,Verified,1,Correctly disabled at a list edge
+Appearance,Move workspace 3607,Verified,1,Native reordering of a workspace tab
+Appearance,Move workspace 3608,Verified,1,Native reordering of a workspace tab
+Appearance,Move workspace 3609,Verified,1,Native reordering of a workspace tab
+Appearance,Move workspace 3610,Verified,1,Native reordering of a workspace tab
+Appearance,Move workspace 3611,Verified,1,Native reordering of a workspace tab
+Appearance,Move workspace 3612,Verified,1,Native reordering of a workspace tab
+Appearance,Outside reorder boundary 3613,Verified,1,Correctly disabled at a list edge
+Appearance,System,Verified,1,Persist selected theme
+Appearance,Dark,Verified,1,Persist selected theme
+Appearance,Light,Verified,1,Persist selected theme
+Appearance,Cyan,Verified,1,Persist selected palette
+Appearance,Ocean,Verified,1,Persist selected palette
+Appearance,Violet,Verified,1,Persist selected palette
+Appearance,Rose,Verified,1,Persist selected palette
+Appearance,Forest,Verified,1,Persist selected palette
+Appearance,Amber,Verified,1,Persist selected palette
+Appearance,Reduced motion,Verified,1,Toggle persisted motion preference
+Appearance,Interface scale,Verified,1,Change native trackbar and persist 125%
+Island,Display,Verified,1,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Placement,Verified,3,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Opening mode,Verified,2,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Remember last page,Verified,1,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Center display,Verified,4,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Custom center text,Verified,1,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Show side widgets,Verified,2,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Pomodoro widget,Verified,3,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Stopwatch widget,Verified,3,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Hide in fullscreen,Verified,2,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Hide for applications,Verified,1,"Native menu, native text dialog, or both directions of boolean setting"
+Island,Temporary hide duration,Verified,2,"Native menu, native text dialog, or both directions of boolean setting"
+Notifications,Show previews,Verified,2,Confirm choice in encrypted settings
+Notifications,Privacy,Verified,3,Confirm choice in encrypted settings
+Notifications,Group by application,Verified,2,Confirm choice in encrypted settings
+Notifications,Preview duration,Verified,1,Confirm choice in encrypted settings
+AI Rewrite,Sign in,Verified,1,Record action sent to a synthetic CLI
+AI Rewrite,Check sign-in,Verified,1,Record action sent to a synthetic CLI
+AI Rewrite,Open AI Rewrite,Verified,1,Assert selected page
+Saved files,Open folder,Verified,1,Capture selected folder handoff
+Saved files,Change folder,Verified,1,"Cancel Windows folder picker, then select disposable destination and verify on disk"
+Saved files,Open file shelf,Verified,1,Assert selected page

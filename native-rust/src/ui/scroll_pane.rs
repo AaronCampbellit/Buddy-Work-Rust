@@ -130,6 +130,16 @@ unsafe extern "system" fn child_proc(h: Handle, msg: u32, wp: usize, lp: isize, 
 unsafe extern "system" fn viewport(hwnd: Handle, msg: u32, wp: usize, lp: isize, id: usize, data: usize) -> isize {
     let state = &*(data as *const State);
     match msg {
+        WM_PRINT if lp as i32 & PRF_CHILDREN != 0 => {
+            // Print background layers before the controls laid over them, including
+            // the controls drawn on Appearance's full-height fieldset.
+            DefSubclassProc(hwnd,msg,wp,lp & !(PRF_CHILDREN as isize));
+            let dc=wp as HDC;let saved=SaveDC(dc);
+            let mut bounds=RECT::default();GetClientRect(hwnd,&mut bounds);
+            IntersectClipRect(dc,bounds.left,bounds.top,bounds.right,bounds.bottom);
+            crate::print_children(hwnd,dc,None);
+            RestoreDC(dc,saved);0
+        }
         WM_ERASEBKGND => {
             let mut r=RECT::default();GetClientRect(hwnd,&mut r);chrome::fill(wp as _,r,state.bg.get());1
         }

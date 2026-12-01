@@ -123,8 +123,19 @@ impl State{
                             for (i,line) in lines.iter().enumerate(){text(dc,rect(text_box.left,text_box.top+i as i32*fh,text_box.right-text_box.left,fh),line,font,ink,LEFT);}
                             if card.kind=="Link"{self.line(dc,self.area(11,13+lines.len()as i32*15,w-22,15),&card.meta,2,accent,LEFT);}
                         }
-                        self.ico(dc,10,h-23,11,card.icon,muted,face);self.line(dc,self.area(24,h-26,34,16),&card.kind,2,muted,LEFT);
-                        self.line(dc,self.area(52,h-26,(w-54-card.actions().len()as i32*25-4).max(0),16),&card.stamp,2,muted,LEFT);
+                        self.ico(dc,10,h-23,11,card.icon,muted,face);
+                        let font=self.fonts.get()[2];
+                        let label_width=self.dp(chrome::label_width(dc,&card.kind,font,muted))+2;
+                        let time_width=self.dp(chrome::label_width(dc,&card.stamp,font,muted))+2;
+                        let available=w-5-card.actions().len() as i32*25-4-24;
+                        let mut time_x=24;
+                        if available>=label_width+5+time_width{
+                            self.line(dc,self.area(24,h-26,label_width,16),&card.kind,2,muted,LEFT);
+                            time_x+=label_width+5;
+                        }
+                        if available-(time_x-24)>=time_width{
+                            self.line(dc,self.area(time_x,h-26,time_width,16),&card.stamp,2,muted,LEFT);
+                        }
                     }
                     "downloads"=>{
                         if let Some(Some(pic))=self.pictures.borrow().get(&card.image){pic.draw(dc,self.area(2,2,43,h-4),true,face)}else{self.ico(dc,13,(h-24)/2,24,card.icon,muted,face)}
@@ -159,13 +170,8 @@ impl State{
                 if page=="clipboard"{glyph=Some([Symbol::Clipboard,Symbol::Type,Symbol::Link,Symbol::Image][idx.min(3)]);CLIP_FILTERS[idx.min(3)].into()}else{format!("{}  {}",SHELF_FILTERS[idx],self.counts.get()[idx])}
             }
             EXTRA_FILTERS=>{
-                let index=self.hidden_filter.get().min(5);let selected=self.filter.get()>=index;
-                let inside=if selected{ink}else{field};let color=if selected{bg}else{muted};
-                let chip=if hovered{mix(inside,color,18)}else{inside};
-                fill(dc,r,bg);let extended=rect(r.left,r.top,self.px(62),r.bottom-r.top);
-                panel(dc,extended,self.px(16),chip,if focus{accent}else{edge});
-                self.line(dc,inset(extended,0),&format!("{}  {}",SHELF_FILTERS[index],self.counts.get()[index]),2,color,CENTER);
-                return
+                if self.filter.get()>=self.hidden_filter.get(){face=ink;color=bg;border=ink;}
+                rad=16;glyph=Some(Symbol::More);String::new()
             }
             CLEAR=>{face=bg;glyph=Some(Symbol::Trash);font=0;if self.dp(r.right-r.left)<50{String::new()}else{if page=="clipboard"{"Clear unpinned"}else{"Clear history"}.into()}}
             TOGGLE|CHOOSE|ADD|FILES=>{face=accent;color=if bg&255>150{0xffffff}else{0x171307};border=face;font=1;

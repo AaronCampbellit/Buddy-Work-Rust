@@ -848,6 +848,25 @@ fn note_titles_and_header_tools_at_three_scales() {
                 save(directory,&format!("notes-title-{zoom}"),&render(hwnd,island::frame().body));
             }
         }
+        // A native empty edit uses Windows' fixed gray placeholder on a dark
+        // background unless Buddy paints the cue. Also check the idle More
+        // icon, which must be discoverable before keyboard focus or hover.
+        with_ui(|ui|{core::set(ui,"theme","dark");ui.apply_appearance();ui.layout();});
+        SetFocus(GetDlgItem(hwnd,173));
+        for id in [186,ui::MORE_GO as i32] {
+            let control=GetDlgItem(hwnd,id);
+            let mut bounds=RECT::default();GetClientRect(control,&mut bounds);
+            if id==186 {
+                let mut cue=[0u16;64];
+                assert_ne!(SendMessageW(control,0x1502,cue.as_mut_ptr() as _,cue.len() as _),0);
+                assert_eq!(GetWindowTextLengthW(control),0);
+            }else{
+                // Skip the border when checking for the ellipsis.
+                bounds.left+=5;bounds.top+=5;bounds.right-=5;bounds.bottom-=5;
+            }
+            assert!(render(control,bounds).pixels().filter(|p|p[3]!=0 && p[0]>145&&p[1]>145&&p[2]>145).count()>=4,
+                "expected a visible cue or idle icon on dark control {id}");
+        }
         // Drive the monitor DPI inputs through the same layout and font update
         // paths without changing the virtual machine's physical display setup.
         for monitor_dpi in [96,144,192,96] {
@@ -1217,4 +1236,28 @@ fn dark_widget_picker_keeps_native_rows_and_paints_the_selection(){
         SendMessageW(control,CB_SHOWDROPDOWN,0,0);close_app(root);
     });
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore="exercises native diagnostics controls on a private Windows station"]
+fn diagnostic_capture_survives_navigation_and_displays_the_saved_report(){
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    with_workflow_window(|dir,hwnd|unsafe{
+        with_ui(|ui|ui.navigate("diagnostics"));
+        let pane=GetDlgItem(hwnd,3700);
+        let capture=GetDlgItem(pane,3701);
+        assert!(!capture.is_null());
+        assert_eq!(IsWindowEnabled(GetDlgItem(pane,3704)),0);
+        SendMessageW(capture,BM_CLICK,0,0);
+        assert_eq!(IsWindowEnabled(capture),0);
+        with_ui(|ui|{
+            ui.navigate("home");
+            for _ in 0..15{activity::tick(ui);}
+            ui.navigate("diagnostics");
+        });
+        let report=activity::diagnostics::latest(&dir.join("diagnostics")).unwrap().unwrap();
+        let preview=ui::window_text(GetDlgItem(pane,3713),1024);
+        assert!(preview.contains(&report.name) && preview.contains("15 samples") && preview.contains(&report.summary));
+        assert_ne!(IsWindowEnabled(capture),0);
+    });
 }

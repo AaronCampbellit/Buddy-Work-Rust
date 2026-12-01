@@ -272,7 +272,8 @@ impl Ui{
                         if let Some(value)=value{self.set_input(&value);self.run_action("set");}}
                 }
             }
-            34=>{self.run_action("scenes");let items=rows(self.list);if let Some(n)=self.choose(anchor,&items){self.select_row(n);self.run_action("load-scene");}self.run_action("effects");}
+            34=>{if let Err(e)=devices::action(self,"studio","scenes"){self.error(&e);return true}
+                let items=rows(self.list);if items.is_empty(){self.status("No saved scenes.")}else if let Some(n)=self.choose(anchor,&items){self.select_row(n);self.run_action("load-scene");}self.restore_studio_fields();}
             35|16=>self.start_input_picker(if i==16{"inventory"}else{"modes"},anchor),
             36=>{let asset=match v.section.get(){0=>"asset:background",1=>"asset:logo",_=>"asset:standby"};
                 if let Some((row,_,_,_))=devices::studio_fields().iter().find(|x|x.1==asset){self.select_row(*row);self.run_action("asset");}}
@@ -288,6 +289,10 @@ impl Ui{
             17=>if devices::studio_state().0{self.run_action("stop")}else{self.start_input_picker("start",anchor)},19=>self.switch_page("home"),_=>{}
         }true
     }
+    fn restore_studio_fields(&mut self){
+        if let Err(e)=devices::action(self,"studio","effects"){self.error(&e);}
+        self.layout();
+    }
     fn advanced_studio(&mut self,anchor:Handle,key:&str,name:&str){
         if matches!(key,"inventory"|"modes"|"start"){self.start_input_picker(key,anchor);return}
         let collection=match key{
@@ -295,13 +300,15 @@ impl Ui{
             "set"|"asset"|"remove-asset"=>Some("effects"),
             "load-scene"|"delete-scene"|"update-scene"=>Some("scenes"),_=>None
         };
-        if let Some(group)=collection{self.run_action(group);let options=rows(self.list);let choice=self.choose(anchor,&options);
-            if let Some(n)=choice{ self.select_row(n);self.run_action("select"); }else{self.run_action("effects");return}
+        if let Some(group)=collection{
+            match devices::action(self,"studio",group){Ok(s)=>self.status(&s),Err(e)=>{self.error(&e);self.restore_studio_fields();return}}
+            let options=rows(self.list);let choice=self.choose(anchor,&options);
+            if let Some(n)=choice{ self.select_row(n);self.run_action("select"); }else{self.restore_studio_fields();return}
         }
         if matches!(key,"set"|"save-scene"|"output"){
-            let Some(val)=crate::shell::prompt(self,name,if key=="save-scene"{"Scene name"}else if key=="output"{"Output format"}else{"Value"},&self.input())else{self.run_action("effects");return};self.set_input(&val);
+            let Some(val)=crate::shell::prompt(self,name,if key=="save-scene"{"Scene name"}else if key=="output"{"Output format"}else{"Value"},&self.input())else{self.restore_studio_fields();return};self.set_input(&val);
         }
-        if collection!=Some(key){self.run_action(key);}self.run_action("effects");
+        if collection!=Some(key){self.run_action(key);}self.restore_studio_fields();
     }
     pub(super) fn start_input_picker(&self,key:&str,anchor:Handle){
         let Some(v)=self.devices_view.get() else{return};

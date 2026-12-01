@@ -296,3 +296,48 @@ fn stepped_scale_tracks_input_and_persists_percent() {
     });
     fs::remove_dir_all(profile).unwrap();
 }
+
+#[test]
+#[ignore="uses an isolated window station and encrypted test profile"]
+fn settings_capture_feedback_and_theme_swatches_survive_page_changes(){
+    crate::island_capture_test::with_workflow_window(|folder,hwnd|unsafe{
+        with_ui(|u|u.navigate("settings"));
+        let sections=GetDlgItem(hwnd,3210);
+        let pane=GetDlgItem(hwnd,3211);
+        let capture=GetDlgItem(pane,3245);
+        let click=|control|{SendMessageW(control,BM_CLICK,0,0);};
+        click(capture);
+        assert_eq!(IsWindowEnabled(capture),0);
+        with_ui(|u|{u.status("Another action finished.");u.layout();});
+        let visible_text=||{
+            let mut result=Vec::new();
+            let mut child=GetWindow(pane,GW_CHILD);
+            while !child.is_null(){
+                if GetWindowLongW(child,GWL_STYLE) as u32&WS_VISIBLE!=0{result.push(ui::window_text(child,300));}
+                child=GetWindow(child,GW_HWNDNEXT);
+            }
+            result
+        };
+        assert!(visible_text().iter().any(|s|s.starts_with("Capturing")));
+        click(GetDlgItem(sections,3201));
+        click(GetDlgItem(pane,3616)); // Light
+        click(GetDlgItem(pane,3620)); // Rose
+        let color=read_ui(|u|u.appearance.3).unwrap();
+        let rgb=format!("#{:02x}{:02x}{:02x}",color&255,(color>>8)&255,(color>>16)&255);
+        assert!(ui::window_text(GetDlgItem(pane,3601),100).contains(&rgb));
+        // This is the same nested-control paint route the production animation uses.
+        SendMessageW(pane,WM_VSCROLL,SB_TOP as _,0);
+        let mut swatch=RECT::default();GetWindowRect(GetDlgItem(pane,3601),&mut swatch);
+        let mut center=POINT{x:(swatch.left+swatch.right)/2,y:(swatch.top+swatch.bottom)/2};
+        ScreenToClient(hwnd,&mut center);
+        let body=island::frame().body;let frame=render(hwnd,body);
+        let actual=frame.get_pixel((center.x-body.left) as u32,(center.y-body.top) as u32);
+        assert_eq!(&actual.0[..3],&[(color&255) as u8,((color>>8)&255) as u8,((color>>16)&255) as u8]);
+        click(GetDlgItem(sections,3200));
+        assert!(visible_text().iter().any(|s|s.starts_with("Capturing")));
+        for _ in 0..15{with_ui(activity::tick);}
+        assert_ne!(IsWindowEnabled(capture),0);
+        assert!(visible_text().iter().any(|s|s.contains("Saved 15 samples")));
+        assert_eq!(std::fs::read_dir(folder.join("diagnostics")).unwrap().count(),1);
+    });
+}

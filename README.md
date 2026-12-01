@@ -6,30 +6,30 @@ Buddy keeps notes, clipboard history, downloads, timers, and device controls in 
 
 **[Download for Windows x64][setup]** · [Portable ZIP][portable] · [Release notes and checksums][release]
 
-**0.1.1-beta.57** · 24.15 MB installer · about 45.63 MB installed on Windows 11 x64
+**0.1.1-beta.58** · 24.16 MB installer · about 45.66 MB installed on Windows 11 x64
 
-[Beta.57 Windows test results](docs/beta57-verification.md) · [Watch the Windows walkthrough][walkthrough]
+[Windows control audit](docs/beta58-control-audit.md) · [Watch the diagnostics walkthrough][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
 
-## What changed in beta.57
+## What changed in beta.58
 
-Buddy keeps the current page visible while it prepares the next one. On the Windows 11 test VM, returning to Clipboard with 25 images took 212 ms at the median, versus 679 ms in beta.56. The first visit to Widgets with 1,000 notes took 0.60 seconds, versus 2.87 seconds.
+**Updates and diagnostics** now shows what Buddy captured. Start a 15-second recording, use another page, and come back to see the CSV filename, memory use, CPU time, and handle count. **Open reports folder** takes you to the saved CSV. The update checker shows when a download is available.
 
-Opening a pinned note now reuses its preview during the animation. The editor shows the complete timestamp and adjusts hard-to-read pasted text for the active theme while preserving its saved colors. The GitHub updater and optional Buddy Camera are included.
+The **Media** page now shows the current track and the controls the player supports. **Read image text** remembers the image when you leave the page, so you can return and rescan it. Notes has a clearer search hint and a visible menu for note actions. Settings now keeps capture feedback visible and uses Buddy’s colors and scale for its own dialogs. The Appearance swatches and slider stay visible as the island animates.
 
 ## Workspaces
 
 **Quick Access** keeps apps, websites, files, and folders on one shelf. **Clipboard** keeps a searchable history of text, links, and images. Open any screenshot at full size.
 
 <p>
-  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/quick-shelf.png"><img src="docs/screenshots/quick-shelf.png" width="390" alt="Quick Access with a route brief, trail sign, reference folder, three websites and Notepad"></a>
-  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/clipboard-overflow.png"><img src="docs/screenshots/clipboard-overflow.png" width="390" alt="Clipboard in dark mode with an image, a map link and a scrollable grid of field notes"></a>
+  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/quick-shelf.png"><img src="docs/screenshots/quick-shelf.png" width="390" alt="Quick Access showing linked files and website pins"></a>
+  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/clipboard-overflow.png"><img src="docs/screenshots/clipboard-overflow.png" width="390" alt="Clipboard in dark mode showing image, text, and link cards with their actions"></a>
 </p>
 
 **Home** shows a selected note, including pasted images, alongside playback controls for the current track. The seek slider moves in 5-second steps, or 1-second steps for clips under 10 seconds, and can reach the exact end of a track. Drag the lower-right corner of an image in Home or Notes to resize it. Buddy keeps its proportions and remembers the size for that copy. Right-click the image for **Fit to note width**, **Show full size**, or **Show as preview**. **Notes** gives each title its own line in the list. Open a note to edit its formatted text, inline images, links, and reminder.
 
 <p>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/home-playing.png"><img src="docs/screenshots/home-playing.png" width="390" alt="Home with a coastal trail guide and the Harbor Loop track playing"></a>
-  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/rich-note.png"><img src="docs/screenshots/rich-note.png" width="390" alt="Notes showing the editable Coastal trail guide with an inline map palette and link"></a>
+  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/rich-note.png"><img src="docs/screenshots/rich-note.png" width="390" alt="Notes showing the Coastal trail guide, its inline color palette and a clickable map link"></a>
 </p>
 
 The **Workspaces** menu follows Buddy’s appearance. Use the arrow keys to browse pages, **Enter** to open one, or **Escape** to return to the control you were using.
@@ -100,7 +100,7 @@ Open a clipboard image in **Image markup**. Use the editor to crop, annotate, or
 **Media** shows the current Windows media session with playback and seek controls. The **notification center** collects recent notifications when Windows access is enabled. The capture shows the empty inbox.
 
 <p>
-  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/media-playing.png"><img src="docs/screenshots/media-playing.png" width="390" alt="Media showing Harbor Loop by Field Recordings with playback position and transport controls"></a>
+  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/media-playing.png"><img src="docs/screenshots/media-playing.png" width="390" alt="Media with a sample track, artist, playback controls and a dark seek slider"></a>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/recent-notifications.png"><img src="docs/screenshots/recent-notifications.png" width="390" alt="Recent notifications page with an empty inbox"></a>
 </p>
 
@@ -147,7 +147,7 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
 **Island** sets the monitor, opening mode, and placement. **Notifications** controls preview privacy, grouping, and duration.
 
 <p>
-  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/settings-island.png"><img src="docs/screenshots/settings-island.png" width="390" alt="Island settings with display, top-left placement and click-to-open mode"></a>
+  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/settings-island.png"><img src="docs/screenshots/settings-island.png" width="390" alt="Island settings with display, top-center placement and click-to-open mode"></a>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/settings-notifications.png"><img src="docs/screenshots/settings-notifications.png" width="390" alt="Notification preferences with preview, privacy, grouping and duration controls"></a>
 </p>
 
@@ -158,10 +158,10 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/settings-files.png"><img src="docs/screenshots/settings-files.png" width="390" alt="Saved files settings with shortcuts for the storage folder and file shelf"></a>
 </p>
 
-**Updates and diagnostics** can record 15 seconds of local CPU, memory, and handle counts, open the report folder, or check GitHub for a newer Buddy release.
+**Updates and diagnostics** records 15 local samples, one per second. It displays the latest report’s filename, final private memory and working set, process CPU time used between the first and last samples, and the final handle count. Open the reports folder for the full CSV.
 
 <p>
-  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/diagnostics.png"><img src="docs/screenshots/diagnostics.png" width="390" alt="Updates and diagnostics with buttons to capture a report, open reports, check for updates and open a release"></a>
+  <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/diagnostics.png"><img src="docs/screenshots/diagnostics.png" width="390" alt="Updates and diagnostics showing a completed 15-sample capture, its CSV filename, memory, CPU time and handles"></a>
 </p>
 
 ## Island motion
@@ -171,7 +171,7 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
 
 When you switch tabs, Buddy presents the next page and its toolbar together. Returning to Notes preserves the list and its scroll position when the notes and search are unchanged. You can also select a tab while the island is opening. Buddy opens the last tab you select when the island reaches full width. Closing the island cancels that selection. Either Windows’ animation setting or Buddy’s **Reduce motion** switch can make the transition immediate.
 
-**Opening a pinned note.** The tabs, note text, and inline image fade in as the island expands. You can edit the note directly once it opens. The beta.57 Windows 11 recording shows startup, opening a pinned note, and switching between Notes, Clipboard, Quick Access, Home, and Widgets. [Watch the walkthrough][walkthrough]
+**Opening a pinned note.** The tabs, note text, and inline image fade in as the island expands. You can edit the note directly once it opens. The beta.57 Windows 11 recording shows startup, opening a pinned note, and switching between Notes, Clipboard, Quick Access, Home, and Widgets. [Watch the beta.57 walkthrough](https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.57/Buddy-Walkthrough.mp4)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/notes.png">
@@ -193,7 +193,7 @@ When you switch tabs, Buddy presents the next page and its toolbar together. Ret
 
 Windows lists the app as **Buddy** in Start and Installed apps. If another edition already owns the Buddy Start shortcut, this edition adds **Buddy** in the **Buddy-Work-Rust** Start menu folder.
 
-The installer runs under your Windows user account and is unsigned. The app folder uses about 45.63 MB, including 24.54 MB of camera files and 12.23 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data. The release also includes an unsigned MSIX for organizations that sign and deploy their own packages. [All downloads and SHA-256 checksums][release]
+The installer runs under your Windows user account and is unsigned. The app folder uses about 45.66 MB, including 24.54 MB of camera files and 12.23 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data. The release also includes an unsigned MSIX for organizations that sign and deploy their own packages. [All downloads and SHA-256 checksums][release]
 
 Windows encrypts saved notes and clipboard history for the current user. OCR runs on your device. Reading other apps’ notifications requires Windows consent, and registering the optional virtual camera can require administrator approval. [Feature permissions](native-rust/README.md#features-and-access)
 
@@ -201,7 +201,7 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.57/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.57/Buddy-Portable-x64.zip
-[walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.57/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.57
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Portable-x64.zip
+[walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.58

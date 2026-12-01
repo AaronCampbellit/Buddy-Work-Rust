@@ -69,11 +69,12 @@ pub fn bytes(ui:&Ui, identity:String, data:Vec<u8>)->Result<String,String> {
 }
 
 // Rescan the image the user actually saw, even if another app changes the clipboard.
-// Both the worker and the OCR page refer to one buffer. Leaving the page releases it.
+// A completed clipboard scan retains one shared image until it is cleared or replaced.
 pub fn clipboard_image(ui:&Ui,data:Option<Vec<u8>>)->Result<String,String>{
     let image=JOBS.with(|slot|{
         let mut jobs=slot.borrow_mut();
-        if let Some(data)=data{jobs.clipboard=Some(Arc::new(data));}
+        jobs.clipboard=data.map(Arc::new).or_else(||jobs.clipboard.clone()).or_else(||
+            SCAN.with(|cell|cell.borrow().as_ref().and_then(|saved|saved.clipboard.clone())));
         jobs.clipboard.clone()
     }).ok_or("Choose a clipboard image first.")?;
     queue(ui, CLIPBOARD.into(), Source::Bytes(image))
@@ -119,7 +120,8 @@ pub fn finish(ui: &mut Ui) {
             let count = scan.lines.iter().map(Vec::len).sum::<usize>();
             if ui.page == "ocr" {
                 show_scan(ui, &scan);
-                SCAN.with(|cell| *cell.borrow_mut() = Some(scan));
+                let clipboard=JOBS.with(|cell|cell.borrow().clipboard.clone());
+                SCAN.with(|cell| *cell.borrow_mut()=Some(super::CompletedScan{identity:running.identity,result:scan,clipboard}));
             } else {
                 ui.set_detail(&scan.text);
             }
@@ -195,6 +197,8 @@ mod tests {
             assert!(!SetClipboardData(RegisterClipboardFormatW(crate::ui::wide("PNG").as_ptr()),mem).is_null());CloseClipboard();
             super::super::action(&mut ui,"ocr","clipboard").unwrap();await_text(&mut ui);
             crate::workspace::copy_editor_text(&ui,"Clipboard replaced after scan").unwrap();
+            ui.navigate("home");ui.navigate("ocr");
+            assert_eq!(ui.input(),CLIPBOARD);assert_ne!(IsWindowEnabled(GetDlgItem(h,3302)),0);
             super::super::action(&mut ui,"ocr","scan").unwrap();await_text(&mut ui);
             ui.navigate("markup");super::super::scan_saved(&mut ui,"saved-example",image.to_vec()).unwrap();assert_eq!(ui.page,"ocr");await_text(&mut ui);
             ui.select_row(1);super::super::action(&mut ui,"ocr","word").unwrap();super::super::action(&mut ui,"ocr","copy").unwrap();

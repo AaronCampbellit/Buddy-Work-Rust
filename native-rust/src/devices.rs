@@ -28,10 +28,15 @@ use serde_json::Value;
 use std::{cell::RefCell,fs::File,io::Read,os::windows::ffi::OsStringExt,path::{Path,PathBuf}};
 use windows_sys::Win32::UI::{Controls::Dialogs::*,WindowsAndMessaging::*};
 
+struct CompletedScan {
+    identity:String,
+    result:ocr::Scan,
+    clipboard:Option<std::sync::Arc<Vec<u8>>>,
+}
 thread_local! {
     static AUDIO:RefCell<Vec<audio::Row>>=const{RefCell::new(Vec::new())};
     static CAMERAS:RefCell<Vec<physical::Camera>>=const{RefCell::new(Vec::new())};
-    static SCAN:RefCell<Option<ocr::Scan>>=const{RefCell::new(None)};
+    static SCAN:RefCell<Option<CompletedScan>>=const{RefCell::new(None)};
 }
 pub use ocr::Scan;
 #[cfg(test)] pub use ocr::Word;
@@ -70,7 +75,7 @@ fn refresh(ui:&Ui,page:&str)->Result<String,String>{match page{
 }}
 pub fn render(ui:&mut Ui,page:&str)->String{
     if !available(ui){return "Open Buddy and resume services for device controls.".into();}
-    match page{"audio"|"camera"=>refresh(ui,page).unwrap_or_else(|e|e),"studio"=>studio::render(ui),"ocr"=>{SCAN.with(|s|if let Some(v)=s.borrow().as_ref(){show_scan(ui,v)});"Choose or drop an image, or enter a saved clipboard image ID.".into()},_=>String::new()}
+    match page{"audio"|"camera"=>refresh(ui,page).unwrap_or_else(|e|e),"studio"=>studio::render(ui),"ocr"=>{SCAN.with(|s|if let Some(v)=s.borrow().as_ref(){ui.set_input(&v.identity);show_scan(ui,&v.result)});"Choose or drop an image, or enter a saved clipboard image ID.".into()},_=>String::new()}
 }
 fn show_scan(ui:&Ui,v:&ocr::Scan){
     ui.set_detail(&v.text);let words=v.lines.iter().flatten().map(|w|format!("{}    ({}, {}) · {} × {}",w.text,w.x,w.y,w.width,w.height)).collect::<Vec<_>>();ui.set_rows(&words);
@@ -88,7 +93,7 @@ fn ocr_action(ui:&mut Ui,key:&str)->Result<String,String>{
         "scan"=>{let input=ui.input();if input==scan_worker::CLIPBOARD{return scan_worker::clipboard_image(ui,None)}let p=Path::new(input.trim());if p.is_file(){scan_worker::file(ui,p.to_path_buf())}else{scan_saved(ui,&input,crate::workspace::image_png(ui,input.trim())?)}}
         "select"|"word"=>{let i=ui.selected().ok_or("Choose a word.")?;
             let range=SCAN.with(|cell|{let s=cell.borrow();let scan=s.as_ref()?;let mut offset=0usize;let mut n=0;
-                for line in &scan.lines{for(j,w)in line.iter().enumerate(){if j>0{offset+=1;}let length=w.text.encode_utf16().count();if n==i{return Some((offset,length));}offset+=length;n+=1;}offset+=2;}None}).ok_or("Scan an image first.")?;
+                for line in &scan.result.lines{for(j,w)in line.iter().enumerate(){if j>0{offset+=1;}let length=w.text.encode_utf16().count();if n==i{return Some((offset,length));}offset+=length;n+=1;}offset+=2;}None}).ok_or("Scan an image first.")?;
             unsafe{SendMessageW(ui.detail_box,0x00b1,range.0,(range.0+range.1)as isize);}Ok(String::new())}
         "copy"=>{if ui.detail().is_empty(){return Err("Scan an image first.".into());}
             unsafe{let(mut start,mut end)=(0u32,0u32);SendMessageW(ui.detail_box,0x00b0,(&mut start as *mut u32)as usize,(&mut end as *mut u32)as isize);

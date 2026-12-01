@@ -9,6 +9,7 @@ mod widget_picker;
 mod workspaces_page;
 mod notes_view;
 mod preferences;
+mod diagnostics;
 mod scroll_pane;
 pub(crate) mod slider;
 pub(crate) use scroll_pane::WheelMotion;
@@ -131,7 +132,7 @@ thread_local! {
 pub(crate) unsafe fn control_brush(hwnd: Handle, msg: u32, dc: HDC, child: Handle) -> isize {
     let Some(paint) = NATIVE_COLORS.get().filter(|p| p.owner == hwnd) else { return 0; };
     let (background, field, text, accent) = paint.colors;
-    let base = if matches!(GetDlgCtrlID(child), 3305 | 3306) { field }
+    let base = if matches!(GetDlgCtrlID(child), 3305 | 3306) || GetDlgCtrlID(child)==i32::from(slider::SEEK_ID) { field }
         else if msg == WM_CTLCOLOREDIT { chrome::control(paint.colors) }
         else if msg == WM_CTLCOLORLISTBOX && child != paint.list { field }
         else { background };
@@ -158,6 +159,7 @@ pub struct Ui {
     card_selection:std::cell::Cell<(usize,Option<usize>)>,
     card_detail:std::cell::RefCell<String>,
     note_controls:std::cell::OnceCell<notes_view::NoteControls>,
+    diagnostics:std::cell::OnceCell<diagnostics::Diagnostics>,
     preferences:std::cell::OnceCell<preferences::Preferences>,
     home_images:std::cell::OnceCell<Result<inline_images::Controls,String>>,
     home_media:std::cell::OnceCell<home_media::Controls>,
@@ -210,7 +212,7 @@ impl Ui{
         let resize=button("Resize Buddy height",RESIZE_HANDLE);
         let home_pick=button("Choose home workspace",HOME_PICK);
         let search_box=child("EDIT","",SEARCH,WS_TABSTOP|ES_AUTOHSCROLL as u32,0);
-        unsafe{SendMessageW(search_box,0x1501,0,wide("Search notes").as_ptr() as _);}
+        chrome::edit_menu::set_cue(search_box,"Search notes",false);
         let images=inline_images::Controls::new(hwnd.0)?;
         editor_navigation::attach(detail_box);
         editor_navigation::attach(images.editor);
@@ -221,7 +223,7 @@ impl Ui{
         Ok(Self{hwnd,profile,records,page:"home",isolated,pending_widget_note:None,pending_page:None,read_error,paused:false,expanded:isolated,collapsed_at:None,opened_by_hover:false,
             hidden_until:None,camera_check:Instant::now(),call_state:None,locked:false,suppressed:false,new_note:false,dirty_note:false,due_note:None,active_note:None,search:String::new(),note_ids:vec![],note_list_model:None,note_list,utility_list:list,
             last_removed:None,actions:vec![],navigation:PAGES.iter().map(|p|p.0).collect(),nav,list,input_box,detail_box,title,input_label,detail_label,notice,more,more_go,compact,compact_tools,buttons,
-            last_header:None,images,home_images:Default::default(),widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),card_selection:Default::default(),card_detail:Default::default(),preferences:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,monitor_dpi:crate::shell::dpi(hwnd.0),zoom:100,quitting:false})
+            last_header:None,images,home_images:Default::default(),widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),card_selection:Default::default(),card_detail:Default::default(),preferences:Default::default(),diagnostics:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,monitor_dpi:crate::shell::dpi(hwnd.0),zoom:100,quitting:false})
     }
     fn widgets_page(&self)->&WidgetsPage{
         self.widgets_page.get_or_init(||WidgetsPage::new(self.hwnd.0,self.fonts[0],[self.records.get("notes").is_some_and(|r|r.len()>64),self.records.get("clipboard").is_some_and(|r|r.len()>64)]))
@@ -275,6 +277,7 @@ impl Ui{
         label(self.notice,s);
         unsafe { RemovePropW(self.notice,windows_sys::w!("BuddyIssue")); }
     }
+    pub(crate) fn dialog_font(&self)->HFONT {self.fonts[0]}
     pub fn error(&self,s:&str){label(self.notice,s);unsafe{SetPropW(self.notice,wide("BuddyIssue").as_ptr(),1usize as _);}self.layout();}
     pub fn save(&self)->Result<(),String>{if let Some(e)=&self.read_error{return Err(e.clone())}storage::save(&self.profile,&self.records)}
     pub(crate) fn reorder_navigation(&mut self){
@@ -333,6 +336,7 @@ impl Ui{
             }
         }
         self.page=page;
+        if page=="diagnostics"{self.reload_diagnostic_report();}
         // These renderers replace the entire list and detail. Resetting them
         // first sends the same native controls an unnecessary empty model.
         let replaces_list=matches!(page,"home"|"notes"|"widgets"|"settings"|"clipboard"|"quick"|"files"|"downloads"|"markup");
@@ -376,7 +380,7 @@ impl Ui{
         if key=="new" && self.page=="notes" {crate::shell::focus(self.input_box);}
     }
     pub(crate) fn command(&mut self,id:u16,code:u16){
-        if self.home_media_command(id,code) || self.note_command(id,code) || self.handle_workspaces(id,code) || self.preference_command(id,code) || self.editor_command(id,code) || self.device_command(id,code){return}
+        if self.diagnostic_command(id,code) || self.home_media_command(id,code) || self.note_command(id,code) || self.handle_workspaces(id,code) || self.preference_command(id,code) || self.editor_command(id,code) || self.device_command(id,code){return}
         if inline_images::command(self,id,code) || WidgetsPage::command(self,id,code){return}
         if self.island_command(id,code){return}
         if id==NAV && code==LBN_SELCHANGE as u16{let index=unsafe{SendMessageW(self.nav,LB_GETCURSEL,0,0)};if let Some(&p)=self.navigation.get(index as usize){self.switch_page(p);}}

@@ -312,7 +312,7 @@ impl Ui {
         let w=content.right-content.left;let h=content.bottom-content.top;
         let open=self.expanded || frame.animating;
         let home=open && self.page=="home";let notes=open && self.page=="notes";
-        let custom=workspaces_page::handles(self.page) || editor_views::handles(self.page) || matches!(self.page,"widgets"|"settings"|"audio"|"camera"|"studio"|"notifications");
+        let custom=workspaces_page::handles(self.page) || editor_views::handles(self.page) || matches!(self.page,"media"|"widgets"|"settings"|"diagnostics"|"audio"|"camera"|"studio"|"notifications");
         let utility=open && !home && !notes && !custom;
         let batch=ChildLayout::new(frame.animating);
         let place=|handle:Handle,on:bool,x:i32,y:i32,w:i32,h:i32|{
@@ -333,7 +333,7 @@ impl Ui {
         let widget_bounds=rect(content.left+left,content.top+top,inner,main_h);
         if widgets_visible{self.widgets_page().layout(self,true,widget_bounds);}
         else if let Some(widgets)=self.widgets_page.get(){widgets.layout(self,false,widget_bounds);}
-        self.layout_home_media(home,widget_bounds);
+        self.layout_home_media(home || (open && self.page=="media"),widget_bounds);
         let panel_width=self.panel_width(inner);let note_w=panel_width-p(20);
         place(self.home_pick,home,left+p(10),top+p(12),note_w,p(27));
         let selected_home=self.home_record().is_some();
@@ -366,6 +366,7 @@ impl Ui {
         self.layout_notes(notes,content);
         self.layout_workspaces(open && workspaces_page::handles(self.page),widget_bounds);
         self.layout_editors(open && editor_views::handles(self.page),widget_bounds);
+        self.layout_diagnostics(open && self.page=="diagnostics",widget_bounds);
         self.layout_preferences(open && self.page=="settings",widget_bounds);
         let issue=self.read_error.is_some() || unsafe{!GetPropW(self.notice,wide("BuddyIssue").as_ptr()).is_null()};
         // Leave room outside the studio's scroll pane for startup and setup errors.
@@ -384,8 +385,10 @@ impl Ui {
                 focus_order.extend(navigation.iter().map(|&(h,_)|h).filter(|&h|h!=self.collapse));
                 match self.page {
                     "home"=>{focus_order.extend([self.home_pick,self.buttons[0]]);if let Some(view)=self.home_note_view(){focus_order.push(view.editor);}focus_order.extend(self.home_media_tabs());}
+                    "media"=>focus_order.extend(self.home_media_tabs()),
                     "notes"=>{focus_order.extend(self.note_tab_stops());}
                     page if editor_views::handles(page)=>focus_order.extend(self.editor_tab_stops()),
+                    "diagnostics"=>focus_order.push(unsafe{GetDlgItem(self.hwnd.0,diagnostics::PANE as i32)}),
                     "settings"=>focus_order.extend(self.preference_tab_stops()),
                     "audio"|"camera"|"studio"|"notifications"=>focus_order.extend(self.device_tab_stops()),
                     page if workspaces_page::handles(page)=>{focus_order.push(unsafe{GetDlgItem(self.hwnd.0,2200)});}
@@ -491,7 +494,8 @@ impl Ui {
                 self.paint_home_stamp(dc,box_at(p(40),top+p(48),panel_w-p(20),bottom-top-p(58)),note);
             }
             self.paint_home_media(dc,box_at(p(30),top,inner,bottom-top));
-        } else if self.page=="notes" { self.paint_notes(dc,r); }
+        } else if self.page=="media" { self.paint_home_media(dc,box_at(p(30),top,inner,bottom-top)); }
+        else if self.page=="notes" { self.paint_notes(dc,r); }
         else if editor_views::handles(self.page){self.paint_editors(dc,box_at(p(30),top,inner,bottom-top));}
         else if self.page=="settings" { self.paint_preferences(dc,box_at(p(30),top,inner,bottom-top)); }
         else if matches!(self.page,"audio"|"camera"|"studio"|"notifications"){self.paint_device_view(dc,box_at(p(30),top,inner,bottom-top));}
@@ -580,6 +584,9 @@ impl Ui {
             text(dc,rect(r.left+tw/4,r.top,tw/2,th),&display,self.fonts[4],ink,CENTER);
             if focus{let mut ring=inset(r,p(5));unsafe{DrawFocusRect(dc,&mut ring);}}
             return true
+        }else if (diagnostics::CAPTURE..=diagnostics::DOWNLOAD).contains(&id){
+            face=control;line=edge;
+            if di.itemState&windows_sys::Win32::UI::Controls::ODS_DISABLED!=0 {color=muted;face=bg;}
         }else if id==HOME_PICK{
             canvas=field;face=control;line=edge;left=true;font=self.fonts[1];
             name=self.home_record().and_then(|r|r.get(1)).filter(|s|!s.is_empty()).cloned().unwrap_or_else(||"Notes".into());

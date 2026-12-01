@@ -531,26 +531,26 @@ fn belongs_to_island(island:HWND,hit:HWND)->bool{unsafe{
     !hit.is_null() && GetAncestor(hit,GA_ROOTOWNER)==island
 }}
 pub fn visibility(ui:&mut Ui,check_foreground:bool){
-    if ui.locked{return}
+    if ui.locked || ui.paused{return}
+    let expired=if let Some(deadline)=ui.hidden_until{
+        if deadline>Instant::now(){return}
+        ui.hidden_until=None;
+        true
+    }else{false};
+    let suppressed=if !ui.isolated && (check_foreground || expired){foreground_hidden(ui)}else{ui.suppressed};
+    if expired || suppressed!=ui.suppressed{
+        if suppressed && !ui.suppressed{devices::leave(ui.page);}
+        ui.suppressed=suppressed;
+        unsafe{ShowWindow(ui.hwnd.0,if suppressed{SW_HIDE}else{SW_SHOWNOACTIVATE});}
+        side_widgets::sync(ui);
+    }
+    if suppressed{return}
     if ui.isolated {
-        // Exercise private message-driven hover without reading the user's cursor.
+        // The isolated window handles expiry normally, without reading the user's cursor.
         let (body,union)=INTERACTION.with(|i|{let i=i.borrow();(i.inside_body,i.inside_union)});
         pointer_at(ui,body,union);
         return
     }
-    if let Some(t)=ui.hidden_until{
-        if t>Instant::now(){return}
-        ui.hidden_until=None;unsafe{ShowWindow(ui.hwnd.0,SW_SHOWNOACTIVATE);}
-    }
-    if check_foreground {
-        let hide=foreground_hidden(ui);
-        if hide!=ui.suppressed{
-            if hide{devices::leave(ui.page);}
-            ui.suppressed=hide;unsafe{ShowWindow(ui.hwnd.0,if hide{SW_HIDE}else{SW_SHOWNOACTIVATE});}
-            side_widgets::sync(ui);
-        }
-    }
-    if ui.suppressed||ui.paused{return}
     let mut screen=POINT::default();
     if unsafe{GetCursorPos(&mut screen)}==0{return}
     let mut local=screen;unsafe{ScreenToClient(ui.hwnd.0,&mut local);}
@@ -564,29 +564,74 @@ pub fn copy_text(ui:&Ui,text:&str)->Result<(),String>{unsafe{
     std::ptr::copy_nonoverlapping(buf.as_ptr(),p.cast(),buf.len());GlobalUnlock(mem);
     if OpenClipboard(ui.hwnd.0)==0{GlobalFree(mem);return Err("The clipboard is busy.".into())}let ok=EmptyClipboard()!=0&&!SetClipboardData(CF_UNICODETEXT as u32,mem).is_null();CloseClipboard();if !ok{GlobalFree(mem);return Err("Could not copy the note.".into())}Ok(())
 }}
-unsafe extern "system" fn dialog_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isize{
-    let outcome=GetWindowLongPtrW(hwnd,GWLP_USERDATA) as *const std::cell::Cell<i32>;
-    let selected=if msg==WM_CLOSE{IDCANCEL}else if msg==WM_COMMAND{(wp&0xffff) as i32}else{0};
-    if !outcome.is_null() && (selected==IDOK || selected==IDCANCEL){(*outcome).set(selected);return 0}
-    DefWindowProcW(hwnd,msg,wp,lp)
+struct DialogStyle {
+    result: std::cell::Cell<i32>,
+    colors: crate::chrome::Colors,
+    font: HFONT,
+    scale: f32,
 }
-fn dialog<T>(ui:&Ui,title:&str,caption:&str,build:impl FnOnce(HWND)->HWND,accept:impl Fn(HWND)->Result<T,String>)->Option<T>{unsafe{
+impl DialogStyle {
+    fn px(&self, value:i32)->i32 { (value as f32*self.scale).round() as i32 }
+}
+
+unsafe extern "system" fn dialog_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isize{
+    use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT,ODS_FOCUS,ODS_SELECTED};
+    if msg==WM_NCCREATE {
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,(*(lp as *const CREATESTRUCTW)).lpCreateParams as isize);
+    }
+    let Some(style)=(GetWindowLongPtrW(hwnd,GWLP_USERDATA) as *const DialogStyle).as_ref() else {return DefWindowProcW(hwnd,msg,wp,lp)};
+    let (bg,_,ink,accent)=style.colors;
+    match msg {
+        WM_CLOSE=>{style.result.set(IDCANCEL);0}
+        WM_COMMAND if matches!((wp&0xffff) as i32,IDOK|IDCANCEL)=>{style.result.set((wp&0xffff) as i32);0}
+        WM_ERASEBKGND|WM_PRINTCLIENT=>{
+            let mut r=RECT::default();GetClientRect(hwnd,&mut r);crate::chrome::fill(wp as _,r,bg);1
+        }
+        WM_CTLCOLORSTATIC|WM_CTLCOLORLISTBOX|WM_CTLCOLOREDIT|WM_CTLCOLORBTN=>{
+            let face=if msg==WM_CTLCOLORSTATIC{bg}else{crate::chrome::control(style.colors)};
+            let dc=wp as HDC;SetTextColor(dc,ink);SetBkColor(dc,face);SetDCBrushColor(dc,face);
+            GetStockObject(DC_BRUSH) as isize
+        }
+        WM_DRAWITEM if (wp==IDOK as usize||wp==IDCANCEL as usize)&&lp!=0=>{
+            let item=&*(lp as *const DRAWITEMSTRUCT);let focus=item.itemState&ODS_FOCUS!=0;
+            let face=crate::chrome::control(style.colors);
+            let face=if item.itemState&ODS_SELECTED!=0{crate::chrome::mix(face,ink,35)}else{face};
+            crate::chrome::fill(item.hDC,item.rcItem,bg);
+            crate::chrome::panel(item.hDC,item.rcItem,style.px(5),face,if focus{accent}else{crate::chrome::divider(style.colors)});
+            crate::chrome::text(item.hDC,item.rcItem,if wp==IDOK as usize{"OK"}else{"Cancel"},style.font,ink,DT_CENTER|DT_VCENTER|DT_SINGLELINE);1
+        }
+        DM_GETDEFID=>((0x534b<<16)|IDOK) as isize,
+        _=>DefWindowProcW(hwnd,msg,wp,lp)
+    }
+}
+fn dialog<T>(ui:&Ui,title:&str,caption:&str,build:impl FnOnce(HWND,&DialogStyle)->HWND,accept:impl Fn(HWND)->Result<T,String>)->Option<T>{unsafe{
     let class=wide("BuddyWorkRustDialog");
-    let descriptor=WNDCLASSW{lpfnWndProc:Some(dialog_proc),hInstance:GetModuleHandleW(null()),lpszClassName:class.as_ptr(),hCursor:LoadCursorW(null_mut(),IDC_ARROW),hbrBackground:GetSysColorBrush(COLOR_BTNFACE),..Default::default()};
+    let descriptor=WNDCLASSW{lpfnWndProc:Some(dialog_proc),hInstance:GetModuleHandleW(null()),lpszClassName:class.as_ptr(),hCursor:LoadCursorW(null_mut(),IDC_ARROW),..Default::default()};
     RegisterClassW(&descriptor);
-    let mut parent=RECT::default();GetWindowRect(ui.hwnd.0,&mut parent);
-    let popup=CreateWindowExW(WS_EX_DLGMODALFRAME,class.as_ptr(),wide(title).as_ptr(),WS_POPUP|WS_CAPTION|WS_SYSMENU,
-        parent.left+35,parent.top+70,400,156,ui.hwnd.0,null_mut(),descriptor.hInstance,null());if popup.is_null(){return None}
-    let outcome=std::cell::Cell::new(0i32);
-    SetWindowLongPtrW(popup,GWLP_USERDATA,&outcome as *const _ as isize);
-    let child=|class:&str,name:&str,id:usize,x,y,w,h,flags|CreateWindowExW(0,wide(class).as_ptr(),wide(name).as_ptr(),WS_CHILD|WS_VISIBLE|flags,x,y,w,h,popup,id as _,null_mut(),null());
-    let label=child("STATIC",caption,0,12,9,360,22,0);let control=build(popup);
-    let ok=child("BUTTON","OK",IDOK as _,192,75,80,29,WS_TABSTOP|BS_DEFPUSHBUTTON as u32);let cancel=child("BUTTON","Cancel",IDCANCEL as _,280,75,80,29,WS_TABSTOP);
-    let font=GetStockObject(DEFAULT_GUI_FONT);for h in [label,control,ok,cancel]{SendMessageW(h,WM_SETFONT,font as _,1);}
-    EnableWindow(ui.hwnd.0,0);ShowWindow(popup,SW_SHOW);SetFocus(control);
+    let style=DialogStyle{result:std::cell::Cell::new(0),colors:ui.appearance,font:ui.dialog_font(),scale:ui.monitor_dpi as f32/96.0*ui.zoom as f32/100.0};
+    let p=|n|style.px(n);
+    let flags=WS_POPUP|WS_CAPTION|WS_SYSMENU;let ex=WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT;
+    let mut bounds=crate::chrome::rect(0,0,p(384),p(118));AdjustWindowRectExForDpi(&mut bounds,flags,0,ex,ui.monitor_dpi);
+    let w=bounds.right-bounds.left;let h=bounds.bottom-bounds.top;
+    let mut owner=RECT::default();GetWindowRect(ui.hwnd.0,&mut owner);
+    let mut x=(owner.left+owner.right-w)/2;let mut y=(owner.top+owner.bottom-h)/2;
+    let mut mi=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>() as _,..Default::default()};
+    if GetMonitorInfoW(MonitorFromWindow(ui.hwnd.0,MONITOR_DEFAULTTONEAREST),&mut mi)!=0{
+        let r=mi.rcWork;x=x.clamp(r.left,(r.right-w).max(r.left));y=y.clamp(r.top,(r.bottom-h).max(r.top));
+    }
+    let popup=CreateWindowExW(ex,class.as_ptr(),wide(title).as_ptr(),flags,x,y,w,h,ui.hwnd.0,null_mut(),descriptor.hInstance,(&style as *const DialogStyle).cast());
+    if popup.is_null(){return None}
+    #[link(name="dwmapi")] extern "system" {fn DwmSetWindowAttribute(hwnd:HWND,id:u32,value:*const std::ffi::c_void,size:u32)->i32;}
+    let dark=u32::from(((ui.appearance.0&255)*299+((ui.appearance.0>>8)&255)*587+((ui.appearance.0>>16)&255)*114)<128000);
+    for (key,val) in [(20,dark),(35,ui.appearance.0),(36,ui.appearance.2)]{DwmSetWindowAttribute(popup,key,(&val as *const u32).cast(),4);}
+    let child=|class:&str,name:&str,id:usize,x,y,w,h,flags|CreateWindowExW(0,wide(class).as_ptr(),wide(name).as_ptr(),WS_CHILD|WS_VISIBLE|flags,p(x),p(y),p(w),p(h),popup,id as _,null_mut(),null());
+    let label=child("STATIC",caption,0,12,9,360,22,0);let control=build(popup,&style);
+    let ok=child("BUTTON","OK",IDOK as _,202,77,80,29,WS_TABSTOP|BS_OWNERDRAW as u32);let cancel=child("BUTTON","Cancel",IDCANCEL as _,292,77,80,29,WS_TABSTOP|BS_OWNERDRAW as u32);
+    for h in [label,control,ok,cancel]{crate::chrome::scroll::register_themed_window(h);SendMessageW(h,WM_SETFONT,style.font as _,0);}
+    let origin=GetFocus();EnableWindow(ui.hwnd.0,0);ShowWindow(popup,SW_SHOW);SetFocus(control);
     let mut value=None;let mut msg=MSG::default();
     while IsWindow(popup)!=0{
-        match outcome.replace(0){
+        match style.result.replace(0){
             IDOK=>match accept(control){Ok(v)=>{value=Some(v);break},Err(reason)=>{MessageBoxW(popup,wide(&reason).as_ptr(),wide(title).as_ptr(),MB_ICONINFORMATION);}},
             IDCANCEL=>break,_=>{}
         }
@@ -595,19 +640,19 @@ fn dialog<T>(ui:&Ui,title:&str,caption:&str,build:impl FnOnce(HWND)->HWND,accept
     }
     EnableWindow(ui.hwnd.0,1);
     if IsWindow(popup)!=0{SetWindowLongPtrW(popup,GWLP_USERDATA,0);DestroyWindow(popup);}
-    SetForegroundWindow(ui.hwnd.0);value
+    SetForegroundWindow(ui.hwnd.0);if IsWindow(origin)!=0 && IsWindowEnabled(origin)!=0 && IsWindowVisible(origin)!=0{SetFocus(origin);}value
 }}
 pub fn prompt(ui:&Ui,title:&str,caption:&str,initial:&str)->Option<String>{
-    dialog(ui,title,caption,|owner|unsafe{
-        let edit=CreateWindowExW(WS_EX_CLIENTEDGE,wide("EDIT").as_ptr(),wide(initial).as_ptr(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL as u32,12,36,348,25,owner,10usize as _,null_mut(),null());
+    dialog(ui,title,caption,|owner,style|unsafe{
+        let edit=CreateWindowExW(WS_EX_CLIENTEDGE,wide("EDIT").as_ptr(),wide(initial).as_ptr(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL as u32,style.px(12),style.px(36),style.px(360),style.px(25),owner,10usize as _,null_mut(),null());
         crate::chrome::edit_menu::attach(edit);
         edit
     },
         |edit|Ok(crate::ui::window_text(edit,32768)))
 }
 pub fn choice(ui:&Ui,title:&str,caption:&str,items:&[String])->Option<usize>{
-    dialog(ui,title,caption,|owner|unsafe{
-        let choices=CreateWindowExW(0,wide("COMBOBOX").as_ptr(),null(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST as u32,12,36,348,200,owner,10usize as _,null_mut(),null());
+    dialog(ui,title,caption,|owner,style|unsafe{
+        let choices=CreateWindowExW(0,wide("COMBOBOX").as_ptr(),null(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST as u32,style.px(12),style.px(36),style.px(360),style.px(200),owner,10usize as _,null_mut(),null());
         crate::chrome::scroll::attach(choices,WS_VSCROLL,true);
         for item in items{SendMessageW(choices,CB_ADDSTRING,0,wide(item).as_ptr() as isize);}
         SendMessageW(choices,CB_SETCURSEL,0,0);choices
@@ -618,10 +663,10 @@ pub fn choice(ui:&Ui,title:&str,caption:&str,items:&[String])->Option<usize>{
 }
 pub fn schedule_reminder(ui:&Ui)->Option<u64>{
     use windows_sys::Win32::{UI::Controls::*,System::Time::*};
-    dialog(ui,"Schedule reminder","Date and time on this computer",|owner|unsafe{
+    dialog(ui,"Schedule reminder","Date and time on this computer",|owner,style|unsafe{
         let init=INITCOMMONCONTROLSEX{dwSize:std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,dwICC:ICC_DATE_CLASSES};
         InitCommonControlsEx(&init);
-        let picker=CreateWindowExW(WS_EX_CLIENTEDGE,DATETIMEPICK_CLASSW,null(),WS_CHILD|WS_VISIBLE|WS_TABSTOP,12,36,348,28,owner,10usize as _,null_mut(),null());
+        let picker=CreateWindowExW(WS_EX_CLIENTEDGE,DATETIMEPICK_CLASSW,null(),WS_CHILD|WS_VISIBLE|WS_TABSTOP,style.px(12),style.px(36),style.px(360),style.px(28),owner,10usize as _,null_mut(),null());
         SendMessageW(picker,DTM_SETFORMATW,0,wide("yyyy-MM-dd  HH:mm").as_ptr() as isize);
         picker
     },|picker|unsafe{
