@@ -361,7 +361,7 @@ impl State{
             if pics.contains_key(&key){continue}
             // Only immutable content-addressed images share the existing bounded
             // cache with Notes. Linked files are reread when the page opens.
-            let rgba=if section=="clipboard"{crate::inline_images::cached_thumbnail(ui,&key,400,260).map(|img|img.as_ref().clone())}
+            let rgba=if section=="clipboard"{workspace::clipboard_thumbnail(ui,&key,400,260)}
                 else{workspace::file_card_thumbnail(Path::new(&key))};
             pics.insert(key,rgba.ok().map(|img|Rc::new(Picture::new(img))));
         }
@@ -465,6 +465,14 @@ impl Ui{
         let (columns,height,gap,_)=s.metrics();
         s.scroll.set((index/columns)as i32*(height+gap));s.layout();s.initialize_pictures(self);
         unsafe{SetTimer(s.grid.get(),2,5000,None);}
+    }
+    pub(crate) fn refresh_clipboard_images(&self){
+        if let Some(view)=self.workspaces_page[1].get(){
+            let state=&view.state;
+            state.pictures.borrow_mut().clear();
+            state.dirty.set(true);
+            if self.page=="clipboard"&&on(state.view.get()){state.initialize_pictures(self);}
+        }
     }
     pub(crate) fn refresh_workspaces(&self){
         let Some(view)=self.active_card_view() else{return};

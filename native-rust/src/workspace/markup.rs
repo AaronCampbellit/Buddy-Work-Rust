@@ -6,26 +6,69 @@ use std::{cell::RefCell,path::{Path,PathBuf},ptr::{null,null_mut},sync::{mpsc,Mu
 use windows_sys::Win32::{Foundation::*,Graphics::Gdi::*,System::LibraryLoader::GetModuleHandleW,UI::{WindowsAndMessaging::*,Input::KeyboardAndMouse::{SetCapture,ReleaseCapture,GetKeyState,VK_CONTROL,VK_SHIFT,VK_DELETE}}};
 
 #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]struct Point{i:i32,j:i32}
-#[derive(Clone,Copy,Serialize,Deserialize,PartialEq,Eq)]enum Tool{Select,Pen,Arrow,Rectangle,Ellipse,Text,Highlight,Redact,Number,Crop}
+#[derive(Clone,Copy,Serialize,Deserialize,PartialEq,Eq)]enum Tool{Select,Pen,Arrow,Rectangle,Ellipse,Text,Highlight,Redact,FuzzyRedact,Number,Crop}
 #[derive(Clone,Serialize,Deserialize)]struct Mark {tool:Tool,points:Vec<Point>,text:String,ink:[u8;3],width:i32,#[serde(default="full_opacity")] opacity:u32,#[serde(default)] font_size:i32}
 fn full_opacity()->u32{100}
-impl Mark{fn text_size(&self)->i32{if self.font_size>0{self.font_size}else{self.width*3+12}}}
+impl Mark{fn radius(&self)->i32{if self.font_size==0{12+self.width}else{(self.font_size*3/4).max(14)}}
+fn text_size(&self)->i32{if self.font_size>0{self.font_size}else{self.width*3+12}}}
 #[derive(Clone,Default,Serialize,Deserialize)]struct Document {marks:Vec<Mark>,crop:Option<[i32;4]>}
 fn rect(a:Point,b:Point)->[i32;4]{[a.i.min(b.i),a.j.min(b.j),a.i.max(b.i),a.j.max(b.j)]}
 fn bounds(m:&Mark)->[i32;4]{
     let p=m.points.first().copied().unwrap_or(Point{i:0,j:0});
     let mut b=[p.i,p.j,p.i,p.j];
     for p in &m.points {b[0]=b[0].min(p.i);b[1]=b[1].min(p.j);b[2]=b[2].max(p.i);b[3]=b[3].max(p.j);}
-    if m.tool==Tool::Text {b[2]=b[0]+m.text.chars().count()as i32*(m.text_size()/2+1);b[3]=b[1]+m.text_size();}
-    if m.tool==Tool::Number {let d=12+m.width;b=[p.i-d,p.j-d,p.i+d,p.j+d];}b
+    if m.tool==Tool::Text {b[2]=b[0]+m.text.lines().map(|line|line.chars().count()).max().unwrap_or(1)as i32*(m.text_size()*62/100).max(1);b[3]=b[1]+m.text_size()*5/4*m.text.lines().count().max(1)as i32;}
+    if m.tool==Tool::Number {let d=m.radius();b=[p.i-d,p.j-d,p.i+d,p.j+d];}b
+}
+#[derive(Clone,Copy)]
+enum Handle{Corner{west:bool,north:bool},Endpoint(usize)}
+fn handles(m:&Mark)->Vec<(Handle,Point)>{
+    let [l,t,r,b]=bounds(m);
+    let mut handles=Vec::new();
+    if m.tool==Tool::Arrow {handles.extend([0,m.points.len()-1].map(|i|(Handle::Endpoint(i),m.points[i])));}
+    for (west,x) in [(true,l),(false,r)]{for (north,y) in [(true,t),(false,b)]{
+        handles.push((Handle::Corner{west,north},Point{i:x,j:y}));
+    }}
+    handles
+}
+fn transform(mark:&mut Mark,handle:Option<Handle>,delta:Point,limits:[i32;4]){
+    let [l,t,r,b]=bounds(mark);
+    let clamp=|p:Point|Point{i:p.i.clamp(limits[0],limits[2]),j:p.j.clamp(limits[1],limits[3])};
+    match handle{
+        Some(Handle::Endpoint(i))=>{let pt=mark.points[i];mark.points[i]=clamp(Point{i:pt.i+delta.i,j:pt.j+delta.j});}
+        Some(Handle::Corner{west,north})=>{
+            let (ax,ay)=(if west{r}else{l},if north{b}else{t});
+            let end=clamp(Point{i:(if west{l}else{r})+delta.i,j:(if north{t}else{b})+delta.j});
+            let mut sx=(if west{ax-end.i}else{end.i-ax}).max(1)as f64/(r-l).max(1)as f64;
+            let mut sy=(if north{ay-end.j}else{end.j-ay}).max(1)as f64/(b-t).max(1)as f64;
+            if matches!(mark.tool,Tool::Text|Tool::Number){
+                let old=mark.text_size();mark.font_size=((old as f64*(sx+sy)/2.).round()as i32).clamp(10,96);
+                sx=mark.font_size as f64/old as f64;sy=sx;
+            }
+            for pt in &mut mark.points{
+                *pt=clamp(Point{i:ax+((pt.i-ax)as f64*sx).round()as i32,j:ay+((pt.j-ay)as f64*sy).round()as i32});
+            }
+        }
+        None=>{
+            let (dx,dy)=(delta.i.clamp((limits[0]-l).min(0),(limits[2]-r).max(0)),delta.j.clamp((limits[1]-t).min(0),(limits[3]-b).max(0)));
+            for pt in &mut mark.points{*pt=clamp(Point{i:pt.i+dx,j:pt.j+dy});}
+        }
+    }
+}
+fn blend(pixel:&mut [u8],ink:[u8;3],opacity:u32){
+    let dest_alpha=u32::from(pixel[3])*(255-opacity);
+    let alpha=opacity*255+dest_alpha;
+    if alpha!=0{for c in 0..3{
+        pixel[c]=((u32::from(ink[c])*opacity*255+u32::from(pixel[c])*dest_alpha+alpha/2)/alpha)as u8;
+    }}
+    pixel[3]=((alpha+127)/255)as u8;
 }
 fn paint(b:&mut Bitmap,p:Point,r:i32,ink:[u8;3],opacity:u32) {
     let r=r.max(0);let x0=(p.i-r).max(0);let y0=(p.j-r).max(0);
     for y in y0..=(p.j+r).min(b.height as i32-1) {for x in x0..=(p.i+r).min(b.width as i32-1) {
         if (x-p.i)*(x-p.i)+(y-p.j)*(y-p.j)>r*r {continue;}
         let off=(y as usize*b.width+x as usize)*4;
-        for c in 0..3{b.pixels[off+c]=((b.pixels[off+c] as u32*(255-opacity)+ink[c] as u32*opacity)/255) as u8;}
-        b.pixels[off+3]=255;
+        blend(&mut b.pixels[off..off+4],ink,opacity);
     }}
 }
 fn line(b:&mut Bitmap,a:Point,z:Point,width:i32,ink:[u8;3],alpha:u32){
@@ -33,44 +76,124 @@ fn line(b:&mut Bitmap,a:Point,z:Point,width:i32,ink:[u8;3],alpha:u32){
     let dx=(z.i-x).abs();let sx=if x<z.i{1}else{-1};let dy=-(z.j-y).abs();let sy=if y<z.j{1}else{-1};let mut err=dx+dy;
     loop {paint(b,Point{i:x,j:y},width/2,ink,alpha);if x==z.i&&y==z.j{break;}let twice=2*err;if twice>=dy{err+=dy;x+=sx;}if twice<=dx{err+=dx;y+=sy;}}
 }
+fn composite_for_display(b:&mut Bitmap){
+    for p in b.pixels.chunks_exact_mut(4){
+        let alpha=u32::from(p[3]);
+        if alpha!=255{for (c,bg) in [26,22,17].into_iter().enumerate(){
+            p[c]=((u32::from(p[c])*alpha+bg*(255-alpha)+127)/255)as u8;
+        }p[3]=255;}
+    }
+}
 fn info(b:&Bitmap)->BITMAPINFO{
     let mut i=BITMAPINFO::default();i.bmiHeader.biSize=40;i.bmiHeader.biWidth=b.width as i32;i.bmiHeader.biHeight=-(b.height as i32);i.bmiHeader.biPlanes=1;i.bmiHeader.biBitCount=32;i
 }
-fn label(b:&mut Bitmap,at:Point,s:&str,height:i32,ink:[u8;3],alpha:u32) {unsafe{
+fn label(b:&mut Bitmap,at:Point,s:&str,height:i32,ink:[u8;3],alpha:u32){unsafe{
     let dc=CreateCompatibleDC(null_mut());if dc.is_null(){return;}
-    let mut raw=null_mut();let dib=CreateDIBSection(dc,&info(b),DIB_RGB_COLORS,&mut raw,null_mut(),0);
-    if dib.is_null()||raw.is_null(){DeleteDC(dc);return;}
-    let previous=SelectObject(dc,dib);
-    std::ptr::copy_nonoverlapping(b.pixels.as_ptr(),raw.cast(),b.pixels.len());
-    let font=CreateFontW(-height,0,0,0,600,0,0,0,1,0,0,4,0,platform::wide("Segoe UI").as_ptr());
-    let oldfont=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT as i32);SetTextColor(dc,colorref(ink));
-    let text=platform::wide(s);TextOutW(dc,at.i,at.j,text.as_ptr(),text.len() as i32-1);GdiFlush();
-    let new=std::slice::from_raw_parts(raw.cast::<u8>(),b.pixels.len());
-    for (out,px) in b.pixels.chunks_exact_mut(4).zip(new.chunks_exact(4)){if out[..3]!=px[..3]{for ch in 0..3{out[ch]=((u32::from(px[ch])*alpha+u32::from(out[ch])*(255-alpha))/255)as u8;}out[3]=255;}}
-    SelectObject(dc,oldfont);DeleteObject(font);SelectObject(dc,previous);DeleteObject(dib);DeleteDC(dc);
+    let font=CreateFontW(-height,0,0,0,600,0,0,0,DEFAULT_CHARSET as u32,0,0,ANTIALIASED_QUALITY as u32,0,platform::wide("Segoe UI").as_ptr());
+    let oldfont=SelectObject(dc,font);
+    SetTextColor(dc,0xffffff);SetBkColor(dc,0);SetBkMode(dc,OPAQUE as i32);
+    for (row,line) in s.lines().enumerate(){
+        let text=platform::wide(line);let len=text.len()as i32-1;
+        let mut extent=SIZE::default();
+        if len==0||GetTextExtentPoint32W(dc,text.as_ptr(),len,&mut extent)==0{continue;}
+        let top=at.j+row as i32*height*5/4;
+        let w=(extent.cx+1).min(b.width as i32-at.i);let h=extent.cy.min(b.height as i32-top);
+        if w<=0||h<=0||top+h<=0||at.i+w<=0{continue;}
+        let mut format=info(b);format.bmiHeader.biWidth=w;format.bmiHeader.biHeight=-h;
+        let mut raw=null_mut();let mask=CreateDIBSection(dc,&format,DIB_RGB_COLORS,&mut raw,null_mut(),0);
+        if mask.is_null(){continue;}
+        let previous=SelectObject(dc,mask);PatBlt(dc,0,0,w,h,BLACKNESS);
+        TextOutW(dc,0,0,text.as_ptr(),len);GdiFlush();
+        let pixels=std::slice::from_raw_parts(raw.cast::<u8>(),w as usize*h as usize*4);
+        for y in (-top).max(0)..h{for x in (-at.i).max(0)..w{
+            let coverage=u32::from(pixels[((y*w+x)*4)as usize]);
+            if coverage>0{let off=((top+y)as usize*b.width+(at.i+x)as usize)*4;blend(&mut b.pixels[off..off+4],ink,alpha*coverage/255);}
+        }}
+        SelectObject(dc,previous);DeleteObject(mask);
+    }
+    SelectObject(dc,oldfont);DeleteObject(font);DeleteDC(dc);
 }}
 fn colorref(bgr:[u8;3])->u32{bgr[2] as u32|((bgr[1] as u32)<<8)|((bgr[0] as u32)<<16)}
-fn flatten(original:&Bitmap,doc:&Document)->Bitmap{
-    let mut out=original.clone();
-    for m in &doc.marks{
-        let Some(&a)=m.points.first()else{continue};let z=*m.points.last().unwrap();let r=rect(a,z);let alpha=m.opacity.min(100)*255/100;
-        match m.tool{
-            Tool::Pen=>{paint(&mut out,a,m.width/2,m.ink,alpha);for s in m.points.windows(2){line(&mut out,s[0],s[1],m.width,m.ink,alpha);}}
-            Tool::Arrow=>{line(&mut out,a,z,m.width,m.ink,alpha);let angle=((z.j-a.j) as f64).atan2((z.i-a.i) as f64);let len=(12.+2.*m.width as f64).min(((z.i-a.i) as f64).hypot((z.j-a.j) as f64));for rad in [-0.48,0.48]{let tip=Point{i:(z.i as f64-len*(angle+rad).cos()) as i32,j:(z.j as f64-len*(angle+rad).sin())as i32};line(&mut out,z,tip,m.width,m.ink,alpha);}}
-            Tool::Rectangle=>{let corners=[a,Point{i:z.i,j:a.j},z,Point{i:a.i,j:z.j},a];for s in corners.windows(2){line(&mut out,s[0],s[1],m.width,m.ink,alpha);}}
-            Tool::Ellipse=>{let rx=(r[2]-r[0])as f64/2.;let ry=(r[3]-r[1])as f64/2.;let count=((rx+ry)*3.).clamp(12.,4096.) as usize;let mut prev=None;
-                for n in 0..=count{let f=n as f64/count as f64*std::f64::consts::TAU;let pt=Point{i:(r[0]as f64+rx+rx*f.cos())as i32,j:(r[1]as f64+ry+ry*f.sin())as i32};if let Some(prev)=prev{line(&mut out,prev,pt,m.width,m.ink,alpha);}prev=Some(pt);}}
-            Tool::Highlight=>{for y in r[1]..=r[3]{for x in r[0]..=r[2]{paint(&mut out,Point{i:x,j:y},0,m.ink,90*alpha/255);}}}
-            Tool::Redact=>{let cell=(m.width*2+5)as usize;for by in (r[1]..=r[3]).step_by(cell){for bx in (r[0]..=r[2]).step_by(cell){let mut sum=[0u32;3];let mut count=0;
-                let xmax=(bx+cell as i32-1).min(r[2]);let ymax=(by+cell as i32-1).min(r[3]);
-                for y in by..=ymax{for x in bx..=xmax{let o=(y as usize*out.width+x as usize)*4;for c in 0..3{sum[c]+=out.pixels[o+c]as u32;}count+=1;}}
-                for y in by..=ymax{for x in bx..=xmax{paint(&mut out,Point{i:x,j:y},0,sum.map(|v|(v/count)as u8),alpha);}}
-            }}}
-            Tool::Text=>label(&mut out,a,&m.text,m.text_size(),m.ink,alpha),
-            Tool::Number=>{paint(&mut out,a,12+m.width,m.ink,alpha);label(&mut out,Point{i:a.i-6,j:a.j-11},&m.text,18,[255;3],alpha);}
-            _=>{}
+// Downsample in premultiplied alpha, then interpolate the small blurred image
+// into the selection. Scratch space scales with the mosaic, not the photo.
+fn fuzzy_redact(out:&mut Bitmap,[l,t,r,b]:[i32;4],strength:i32){
+    let (width,height)=((r-l+1)as usize,(b-t+1)as usize);
+    let block=((strength*5+1)/2).max(8)as usize;
+    let (cols,rows)=(width.div_ceil(block),height.div_ceil(block));
+    let mosaic=image::RgbaImage::from_fn(cols as u32,rows as u32,|x,y|{
+        let (x,y)=(x as usize,y as usize);
+        let xs=x*width/cols..(x+1)*width/cols;let ys=y*height/rows..(y+1)*height/rows;
+        let count=(xs.len()*ys.len())as u32;let mut sum=[0u32;4];
+        for row in ys{for col in xs.clone(){
+            let i=((t as usize+row)*out.width+l as usize+col)*4;
+            let alpha=u32::from(out.pixels[i+3]);sum[3]+=alpha;
+            for c in 0..3{sum[c]+=(u32::from(out.pixels[i+c])*alpha+127)/255;}
+        }}
+        image::Rgba(sum.map(|n|((n+count/2)/count)as u8))
+    });
+    let smooth=image::imageops::blur(&mosaic,(strength as f32*0.7).max(2.)/block as f32);
+    let weights=|position:usize,total:usize,cells:usize|{
+        let pos=((position as f64+0.5)*cells as f64/total as f64-0.5).clamp(0.,(cells-1)as f64);
+        let left=pos.floor()as u32;(left,(left+1).min(cells as u32-1),((pos.fract()*256.).round()as u32))
+    };
+
+    for y in 0..height{
+        let (y0,y1,wy)=weights(y,height,rows);
+        for x in 0..width{
+            let (x0,x1,wx)=weights(x,width,cols);
+            let a=smooth.get_pixel(x0,y0);let b=smooth.get_pixel(x1,y0);
+            let c=smooth.get_pixel(x0,y1);let d=smooth.get_pixel(x1,y1);
+            let sample=|ch:usize|((u32::from(a[ch])*(256-wx)+u32::from(b[ch])*wx)*(256-wy)
+                +(u32::from(c[ch])*(256-wx)+u32::from(d[ch])*wx)*wy+32768)/65536;
+            let alpha=sample(3);if alpha==0{continue;}
+            let color=[0,1,2].map(|ch|((sample(ch)*255+alpha/2)/alpha).min(255)as u8);
+            let i=((t as usize+y)*out.width+l as usize+x)*4;
+            blend(&mut out.pixels[i..i+4],color,alpha);
         }
     }
+}
+fn draw_mark(out:&mut Bitmap,m:&Mark){
+    // Stroke each pixel once at the requested opacity, including overlapping pen segments.
+    if m.opacity<100&&matches!(m.tool,Tool::Pen|Tool::Rectangle|Tool::Ellipse|Tool::Arrow){
+        let [l,t,r,b]=bounds(m);let pad=if m.tool==Tool::Arrow{(4*m.width).max(12)+m.width}else{m.width};
+        let x=(l-pad).max(0);let y=(t-pad).max(0);
+        let w=(r+pad+1).min(out.width as i32)-x;let h=(b+pad+1).min(out.height as i32)-y;
+        if w<=0||h<=0{return;}
+        let mut mask=Bitmap{width:w as usize,height:h as usize,pixels:vec![0;w as usize*h as usize*4]};
+        let mut opaque=m.clone();opaque.opacity=100;
+        for p in &mut opaque.points{p.i-=x;p.j-=y;}
+        draw_opaque_or_filled_mark(&mut mask,&opaque);
+        for row in 0..mask.height{for col in 0..mask.width{
+            if mask.pixels[(row*mask.width+col)*4+3]!=0{
+                let off=((row+y as usize)*out.width+col+x as usize)*4;
+                blend(&mut out.pixels[off..off+4],m.ink,m.opacity*255/100);
+            }
+        }}
+    }else{draw_opaque_or_filled_mark(out,m);}
+}
+fn draw_opaque_or_filled_mark(out:&mut Bitmap,m:&Mark){
+    let Some(&a)=m.points.first()else{return};let z=*m.points.last().unwrap();let r=rect(a,z);let alpha=m.opacity.min(100)*255/100;
+    match m.tool{
+        Tool::Pen=>{paint(out,a,m.width/2,m.ink,alpha);for s in m.points.windows(2){line(out,s[0],s[1],m.width,m.ink,alpha);}}
+        Tool::Arrow=>{line(out,a,z,m.width,m.ink,alpha);let angle=((z.j-a.j) as f64).atan2((z.i-a.i) as f64);let len=(4*m.width).max(12)as f64;for rad in [-std::f64::consts::FRAC_PI_6,std::f64::consts::FRAC_PI_6]{let tip=Point{i:(z.i as f64-len*(angle+rad).cos()) as i32,j:(z.j as f64-len*(angle+rad).sin())as i32};line(out,z,tip,m.width,m.ink,alpha);}}
+        Tool::Rectangle=>{let corners=[a,Point{i:z.i,j:a.j},z,Point{i:a.i,j:z.j},a];for s in corners.windows(2){line(out,s[0],s[1],m.width,m.ink,alpha);}}
+        Tool::Ellipse=>{let rx=(r[2]-r[0])as f64/2.;let ry=(r[3]-r[1])as f64/2.;let count=((rx+ry)*3.).clamp(12.,4096.) as usize;let mut prev=None;
+            for n in 0..=count{let f=n as f64/count as f64*std::f64::consts::TAU;let pt=Point{i:(r[0]as f64+rx+rx*f.cos())as i32,j:(r[1]as f64+ry+ry*f.sin())as i32};if let Some(prev)=prev{line(out,prev,pt,m.width,m.ink,alpha);}prev=Some(pt);}}
+        Tool::Highlight=>{for y in r[1]..=r[3]{for x in r[0]..=r[2]{paint(out,Point{i:x,j:y},0,m.ink,30*alpha/100);}}}
+        Tool::FuzzyRedact=>fuzzy_redact(out,r,m.width),
+        Tool::Redact=>{let cell=(m.width*2+5)as usize;for by in (r[1]..=r[3]).step_by(cell){for bx in (r[0]..=r[2]).step_by(cell){let mut sum=[0u32;3];let mut count=0;
+            let xmax=(bx+cell as i32-1).min(r[2]);let ymax=(by+cell as i32-1).min(r[3]);
+            for y in by..=ymax{for x in bx..=xmax{let o=(y as usize*out.width+x as usize)*4;for c in 0..3{sum[c]+=out.pixels[o+c]as u32;}count+=1;}}
+            for y in by..=ymax{for x in bx..=xmax{paint(out,Point{i:x,j:y},0,sum.map(|v|(v/count)as u8),alpha);}}
+        }}}
+        Tool::Text=>label(out,a,&m.text,m.text_size(),m.ink,alpha),
+        Tool::Number=>{let radius=m.radius();paint(out,a,radius,m.ink,alpha);let size=radius.max(14);label(out,Point{i:a.i-size*m.text.len()as i32/4,j:a.j-size/2},&m.text,size,[255;3],alpha);}
+        _=>{}
+    }
+}
+fn flatten(original:&Bitmap,doc:&Document)->Bitmap{
+    let mut out=original.clone();
+    for m in &doc.marks{draw_mark(&mut out,m);}
     if let Some([x,y,r,b])=doc.crop {
         let (x,y,r,b)=(x as usize,y as usize,r as usize,b as usize);
         let mut pixels=Vec::with_capacity((r-x+1)*(b-y+1)*4);
@@ -82,7 +205,7 @@ fn flatten(original:&Bitmap,doc:&Document)->Bitmap{
 
 fn valid(doc:&Document,b:&Bitmap)->bool{
     let valid=|p:Point|p.i>=0&&p.j>=0&&(p.i as usize)<b.width&&(p.j as usize)<b.height;
-    doc.marks.len()<=500&&doc.marks.iter().all(|m|(1..=24).contains(&m.width)&&(10..=100).contains(&m.opacity)&&(m.font_size==0||(10..=96).contains(&m.font_size))&&!m.points.is_empty()&&m.points.len()<=10_000&&m.points.iter().all(|p|valid(*p))&&m.text.len()<=2048)
+    doc.marks.len()<=500&&doc.marks.iter().all(|m|(1..=24).contains(&m.width)&&(10..=100).contains(&m.opacity)&&(m.font_size==0||(10..=96).contains(&m.font_size))&&!m.points.is_empty()&&m.points.len()<=10_000&&m.points.iter().all(|p|valid(*p))&&m.text.chars().count()<=2048)
     &&doc.crop.is_none_or(|[l,t,r,b]|l<=r&&t<=b&&valid(Point{i:l,j:t})&&valid(Point{i:r,j:b}))
 }
 struct Editor{
@@ -92,9 +215,15 @@ struct Editor{
     words:Option<crate::devices::Scan>,
     text_selection:Option<(usize,usize)>,selecting_text:bool,zoom:f64,pan:(i32,i32),panning:Option<(i32,i32)> ,
     original:Bitmap,shown:Bitmap,doc:Document,file:PathBuf,undo:Vec<Document>,redo:Vec<Document>,
-    tool:Tool,ink:[u8;3],width:i32,drag:Vec<Point>,selected:Option<usize>,original_mode:bool,edit:HWND,
+    handle:Option<Handle>,matte:Option<Bitmap>,crop_shade:Option<Bitmap>,tool:Tool,ink:[u8;3],width:i32,drag:Vec<Point>,selected:Option<usize>,original_mode:bool,edit:HWND,
 }
 impl Editor{
+    fn clear_drag(&mut self){
+        self.drag.clear();self.handle=None;self.crop_shade=None;
+    }
+    fn notify_saved(&self){
+        if self.chrome.overlay.owner!=0{unsafe{PostMessageW(self.chrome.overlay.owner as HWND,super::MARKUP_CHANGED,0,0);}}
+    }
     fn edited(&mut self) {
         self.revision=self.revision.wrapping_add(1);
         self.words=None;self.text_selection=None;self.selecting_text=false;
@@ -105,12 +234,27 @@ impl Editor{
         if data.len()>3*1024*1024{return Err("Markup document is too large.".into());}
         crate::storage::write_protected(&self.file,&data)?;
         if self.undo.len()>=24{self.undo.remove(0);}self.undo.push(self.doc.clone());self.redo.clear();self.doc=next;
-        self.edited();self.shown=flatten(&self.original,&self.doc);self.original_mode=false;Ok(())
+        self.notify_saved();self.edited();self.shown=flatten(&self.original,&self.doc);self.original_mode=false;self.refresh_matte();Ok(())
     }
     fn history(&mut self,undo:bool)->Result<(),String>{
         let stack=if undo{&mut self.undo}else{&mut self.redo};let Some(previous)=stack.last()else{return Ok(())};
         let bytes=serde_json::to_vec(previous).map_err(|e|e.to_string())?;crate::storage::write_protected(&self.file,&bytes)?;
-        let next=stack.pop().unwrap();let other=if undo{&mut self.redo}else{&mut self.undo};other.push(std::mem::replace(&mut self.doc,next));self.edited();self.shown=flatten(&self.original,&self.doc);self.original_mode=false;self.selected=None;Ok(())
+        let next=stack.pop().unwrap();let other=if undo{&mut self.redo}else{&mut self.undo};other.push(std::mem::replace(&mut self.doc,next));self.notify_saved();self.edited();self.shown=flatten(&self.original,&self.doc);self.original_mode=false;self.selected=None;self.refresh_matte();Ok(())
+    }
+    fn preview(&self,doc:&Document)->Bitmap{
+        let mut image=if doc.marks.len()>self.doc.marks.len(){
+            let mut image=self.shown.clone();
+            let mut mark=doc.marks.last().unwrap().clone();
+            if let Some([left,top,_,_])=doc.crop{for p in &mut mark.points{p.i-=left;p.j-=top;}}
+            draw_mark(&mut image,&mark);image
+        }else{flatten(&self.original,doc)};
+        if self.matte.is_some(){composite_for_display(&mut image);}
+        image
+    }
+    fn refresh_matte(&mut self){
+        self.matte=if self.view().pixels.chunks_exact(4).any(|p|p[3]!=255){
+            let mut bitmap=self.view().clone();composite_for_display(&mut bitmap);Some(bitmap)
+        }else{None};
     }
     fn view(&self)->&Bitmap{if self.original_mode{&self.original}else{&self.shown}}
     fn layout(&self,hwnd:HWND)->(i32,i32,i32,i32){
@@ -119,52 +263,87 @@ impl Editor{
         let scale=(pw.max(1)as f64/b.width as f64).min(ph.max(1)as f64/b.height as f64);
         let scale=scale*self.zoom;
         let (w,h)=((b.width as f64*scale).max(1.) as i32,(b.height as f64*scale).max(1.) as i32);
-        (stage.left+(pw-w).max(0)/2+self.pan.0,stage.top+self.pan.1,w,h)
+        (stage.left+self.pan.0.clamp((pw-w).min(0),0),stage.top+self.pan.1.clamp((ph-h).min(0),0),w,h)
+    }
+    fn clamp_pan(&mut self,h:HWND){
+        let (left,top,_,_)=self.layout(h);
+        let mut rect=RECT::default();unsafe{GetClientRect(h,&mut rect);}
+        let stage=self.chrome.stage(rect);self.pan=(left-stage.left,top-stage.top);
     }
     fn point(&self,h:HWND,lp:LPARAM,clamp:bool)->Option<Point>{
         let x=(lp as i16) as i32;let y=((lp>>16) as i16) as i32;let(l,t,w,ht)=self.layout(h);let b=self.view();
         if !clamp&&(x<l||y<t||x>=l+w||y>=t+ht){return None;}
         let crop=if self.original_mode{[0;4]}else{self.doc.crop.unwrap_or([0;4])};
-        Some(Point{i:crop[0]+((x-l)as i64*b.width as i64/w as i64).clamp(0,b.width as i64-1) as i32,j:crop[1]+((y-t) as i64*b.height as i64/ht as i64).clamp(0,b.height as i64-1)as i32})
+        let boundary=self.tool==Tool::Crop&&!self.chrome.scan_mode&&self.handle.is_none();
+        let coordinate=|pos:i32,drawn:i32,size:usize|{
+            let n=i64::from(pos)*size as i64;
+            if boundary{((n+i64::from(drawn/2))/i64::from(drawn)).clamp(0,size as i64)as i32}
+            else{(n/i64::from(drawn)).clamp(0,size as i64-1)as i32}
+        };
+        Some(Point{i:crop[0]+coordinate(x-l,w,b.width),j:crop[1]+coordinate(y-t,ht,b.height)})
     }
-    fn finish(&mut self,p:Point,resize:bool)->Result<(),String>{
-        let Some(&start)=self.drag.first()else{return Ok(())};let mut doc=self.doc.clone();
+    fn draft(&self,p:Point,resize:bool)->Result<Option<Document>,String>{
+        let Some(&start)=self.drag.first()else{return Ok(None)};let mut doc=self.doc.clone();
         match self.tool{
-            Tool::Select=>{if let Some(idx)=self.selected{
-                let m=&mut doc.marks[idx];let b=bounds(m);let (dx,dy)=(p.i-start.i,p.j-start.j);
-                if dx==0&&dy==0{return Ok(());}
-                for pt in &mut m.points{let(x,y)=if resize{(b[0]+((pt.i-b[0])as i64*(b[2]-b[0]+dx).max(1)as i64/(b[2]-b[0]).max(1)as i64)as i32,b[1]+((pt.j-b[1])as i64*(b[3]-b[1]+dy).max(1)as i64/(b[3]-b[1]).max(1)as i64)as i32)}else{(pt.i+dx,pt.j+dy)};
-                    pt.i=x.clamp(0,self.original.width as i32-1);pt.j=y.clamp(0,self.original.height as i32-1);}
-            }else{return Ok(());}}
-            Tool::Crop=>{if start==p{return Ok(());}doc.crop=Some(rect(start,p));}
-            tool=>{let text=if tool==Tool::Number{(doc.marks.iter().filter(|m|m.tool==Tool::Number).count()+1).to_string()}else if tool==Tool::Text{let mut buf=[0u16;513];let n=unsafe{GetWindowTextW(self.edit,buf.as_mut_ptr(),buf.len()as i32)};let value=String::from_utf16_lossy(&buf[..n.max(0)as usize]);if value.trim().is_empty(){return Err("Type a label above the image first.".into());}value}else{String::new()};
+            _ if self.handle.is_some()||self.tool==Tool::Select=>{
+                let Some(m)=self.selected.and_then(|i|doc.marks.get_mut(i))else{return Ok(None)};
+                if start==p{return Ok(None);}
+                let handle=self.handle.or_else(||resize.then_some(Handle::Corner{west:false,north:false}));
+                transform(m,handle,Point{i:p.i-start.i,j:p.j-start.j},self.doc.crop.unwrap_or([0,0,self.original.width as i32-1,self.original.height as i32-1]));
+            }
+            Tool::Crop=>{
+                let [l,t,r,b]=rect(start,p);if r-l<2||b-t<2{return Ok(None);}
+                // Saved documents use inclusive pixel indexes. The pointer selects pixel boundaries.
+                doc.crop=Some([l,t,r-1,b-1]);
+            }
+            tool=>{
+                if start==p && !matches!(tool,Tool::Number|Tool::Text) && self.drag.len()<2{return Ok(None);}
+                let text=if tool==Tool::Number{(doc.marks.iter().filter(|m|m.tool==Tool::Number).filter_map(|m|m.text.parse::<usize>().ok()).max().unwrap_or(0).saturating_add(1)).to_string()}else if tool==Tool::Text{let value=crate::ui::window_text(self.edit,2049).replace("\r\n","\n");if value.trim().is_empty(){return Err("Type a label above the image first.".into());}value}else{String::new()};
                 let points=if tool==Tool::Pen {let mut v=self.drag.clone();if v.last()!=Some(&p)&&v.len()<10_000{v.push(p);}v}else{vec![start,p]};
                 doc.marks.push(Mark{tool,points,text,ink:self.ink,width:self.width,opacity:self.chrome.opacity,font_size:self.chrome.font_size});}
         }
-        self.apply(doc)
+        Ok(Some(doc))
     }
+    fn finish(&mut self,p:Point,resize:bool)->Result<(),String>{
+        let Some(doc)=self.draft(p,resize)? else{return Ok(())};
+        let added=doc.marks.len()>self.doc.marks.len();
+        self.apply(doc)?;
+        if added{self.selected=self.doc.marks.len().checked_sub(1);}
+        if self.tool==Tool::Crop&&self.handle.is_none(){self.zoom=1.;self.pan=(0,0);self.selected=None;}
+        Ok(())
+    }
+
 }
 fn registry()->&'static Mutex<HashSet<PathBuf>>{static REG:OnceLock<Mutex<HashSet<PathBuf>>>=OnceLock::new();REG.get_or_init(Default::default)}
+fn load_document(file:&Path,image:&Bitmap)->Result<Document,String>{
+    let doc:Document=if file.try_exists().map_err(|e|e.to_string())?{let bytes=crate::storage::read_protected(file,3*1024*1024)?;serde_json::from_slice(&bytes).map_err(|_|"Cannot read saved markup.")?}else{Document::default()};
+    if !valid(&doc,image){return Err("Invalid saved annotations.".into());}
+    Ok(doc)
+}
+pub(super) fn saved_bitmap(file:&Path,image:Bitmap)->Result<Bitmap,String>{
+    let doc=load_document(file,&image)?;
+    if doc.marks.is_empty()&&doc.crop.is_none(){Ok(image)}else{Ok(flatten(&image,&doc))}
+}
 pub(super) fn show(ui:&crate::Ui,file:&Path,image:Bitmap,scan_on_open:bool)->Result<(),String>{
     let file=file.to_path_buf();
-    let doc:Document=if file.exists(){let bytes=crate::storage::read_protected(&file,3*1024*1024)?;serde_json::from_slice(&bytes).map_err(|_|"Cannot read saved markup.")?}else{Document::default()};
-    if !valid(&doc,&image){return Err("Invalid saved annotations.".into());}
+    let doc=load_document(&file,&image)?;
     if !registry().lock().map_err(|_|"Editor is unavailable.")?.insert(file.clone()){return Err("This image is already open in a markup window.".into());}
-    let overlay=Overlay::for_ui(ui);
+    let overlay=Overlay::for_ui(ui,&image);
     let active=file.clone();
     let (ready,started)=mpsc::sync_channel(1);
     let spawned=std::thread::Builder::new().name("Buddy image editor".into()).spawn(move ||{
         if let Err(err)=overlay.attach_desktop(){let _=ready.send(Err(err));if let Ok(mut r)=registry().lock(){r.remove(&file);}return}
         let shown=flatten(&image,&doc);
-        let editor=RefCell::new(Editor{chrome:EditorChrome::new(overlay),revision:0,pending:None,words:None,text_selection:None,selecting_text:false,zoom:1.0,pan:(0,0),panning:None,original:image,shown,doc,file:file.clone(),undo:vec![],redo:vec![],tool:Tool::Pen,ink:controls::COLORS[0],width:4,drag:vec![],selected:None,original_mode:false,edit:null_mut()});
-        let result=unsafe{window(&editor,|h|{let _=ready.send(Ok(()));if scan_on_open{PostMessageW(h,WM_COMMAND,7,0);}})};
+        let editor=RefCell::new(Editor{chrome:EditorChrome::new(overlay),revision:0,pending:None,words:None,text_selection:None,selecting_text:false,zoom:1.0,pan:(0,0),panning:None,original:image,shown,doc,file:file.clone(),undo:vec![],redo:vec![],handle:None,matte:None,crop_shade:None,tool:Tool::Select,ink:controls::COLORS[0],width:4,drag:vec![],selected:None,original_mode:false,edit:null_mut()});
+        editor.borrow_mut().refresh_matte();
+        let result=unsafe{window(&editor,|h|{if scan_on_open{SendMessageW(h,WM_COMMAND,7,0);}let _=ready.send(Ok(()));})};
         if let Err(message)=result{let _=ready.send(Err(message));}
         if let Ok(mut r)=registry().lock(){r.remove(&file);}
     });
     if let Err(e)=spawned{if let Ok(mut r)=registry().lock(){r.remove(&active);}return Err(e.to_string());}
     started.recv().map_err(|_|"The image editor exited before opening.".to_owned())?
 }
-const TOOLS:[(Tool,&str);10]=[(Tool::Select,"Select and move"),(Tool::Pen,"Pen"),(Tool::Arrow,"Arrow"),(Tool::Rectangle,"Rectangle"),(Tool::Ellipse,"Ellipse"),(Tool::Text,"Text label"),(Tool::Highlight,"Highlight"),(Tool::Redact,"Pixelate"),(Tool::Number,"Numbered callout"),(Tool::Crop,"Crop")];
+const TOOLS:[(Tool,&str);10]=[(Tool::Select,"Select and move"),(Tool::Pen,"Pen"),(Tool::Arrow,"Arrow"),(Tool::Rectangle,"Rectangle"),(Tool::Ellipse,"Ellipse"),(Tool::Text,"Text label"),(Tool::Highlight,"Highlight"),(Tool::FuzzyRedact,"Fuzzy redact"),(Tool::Number,"Numbered callout"),(Tool::Crop,"Crop")];
 unsafe fn window(editor:&RefCell<Editor>,opened:impl FnOnce(HWND))->Result<(),String>{
     let class=platform::wide("BuddyWorkMarkupWindow");let instance=GetModuleHandleW(null());
     let wc=WNDCLASSW{lpfnWndProc:Some(proc),hInstance:instance,lpszClassName:class.as_ptr(),hCursor:LoadCursorW(null_mut(),IDC_CROSS),..Default::default()};RegisterClassW(&wc);
@@ -184,14 +363,16 @@ unsafe fn window(editor:&RefCell<Editor>,opened:impl FnOnce(HWND))->Result<(),St
     while GetMessageW(&mut msg,null_mut(),0,0)>0{
         crate::chrome::scroll::route_wheel(&mut msg);
         if msg.message==WM_KEYDOWN{
-            let e=editor.borrow();let typing=msg.hwnd==e.edit;drop(e);
+            let e=editor.borrow();let typing=msg.hwnd==e.edit;let gesture=!e.drag.is_empty()||e.selecting_text||e.panning.is_some();drop(e);
             let ctrl=GetKeyState(VK_CONTROL as i32)<0;
-            let cmd=if typing{match msg.wParam{13=>440,27=>441,_=>0}}
-                else if msg.wParam==27{6}else if ctrl{match msg.wParam{83=>2,67=>if editor.borrow().words.is_some(){8}else{1},90=>11,89=>12,_=>0}}
+            let cmd=if typing{match msg.wParam{13 if GetKeyState(VK_SHIFT as i32)>=0=>440,27=>441,_=>0}}
+                else if gesture{if msg.wParam==27{442}else{0}}else if msg.wParam==27{6}else if ctrl{match msg.wParam{83=>2,67=>if editor.borrow().words.is_some(){8}else{1},90=>11,89=>12,_=>0}}
                 else{"VPARETHDNX".bytes().position(|b|usize::from(b)==msg.wParam).map_or(0,|i|100+i)};
             if cmd!=0{SendMessageW(hwnd,WM_COMMAND,cmd,0);continue}
+            if gesture&&!typing{continue;}
         }
-        if IsDialogMessageW(hwnd,&msg)==0{TranslateMessage(&msg);DispatchMessageW(&msg);}
+        let typing=msg.hwnd==editor.borrow().edit;
+        if (typing&&!(msg.message==WM_KEYDOWN&&msg.wParam==9)) || IsDialogMessageW(hwnd,&msg)==0{TranslateMessage(&msg);DispatchMessageW(&msg);}
     }
     Ok(())
 }
@@ -199,7 +380,7 @@ unsafe fn command(h:HWND,e:&mut Editor,id:usize)->Result<(),String>{
     match id {
         1=>platform::copy_bitmap(h,&e.shown)?,
         2|4=>if let Some(path)=platform::choose_files(h,true,false)?.first(){let byte=if id==4{e.original.png()?}else{e.shown.png()?};std::fs::write(path,byte).map_err(|err|err.to_string())?;},
-        3=>{e.edited();e.original_mode=!e.original_mode;},
+        3=>{e.edited();e.original_mode=!e.original_mode;e.refresh_matte();},
         5|7=>{
             if e.pending.is_some(){return Err("A text scan is already running.".into());}
             e.chrome.scan_mode=true;let source=e.view().clone();
@@ -213,6 +394,7 @@ unsafe fn command(h:HWND,e:&mut Editor,id:usize)->Result<(),String>{
             e.pending=Some((e.revision,id==5,rx));
             SetWindowTextW(h,platform::wide("Buddy image markup · Recognizing text…").as_ptr());
         }
+        442=>{e.clear_drag();e.selecting_text=false;e.panning=None;ReleaseCapture();}
         6=>{DestroyWindow(h);return Ok(());},
         8=>{
             let scan=e.words.as_ref().ok_or("Choose Select image text first.")?;
@@ -227,11 +409,12 @@ unsafe fn command(h:HWND,e:&mut Editor,id:usize)->Result<(),String>{
                 302=>{e.zoom=1.0;e.pan=(0,0);}
                 303=>e.pan.0+=80,304=>e.pan.0-=80,305=>e.pan.1+=80,306=>e.pan.1-=80,_=>{}
             }
+            e.clamp_pan(h);
         }
         11|12=>e.history(id==11)?,
         13=>if let Some(i)=e.selected.take(){let mut d=e.doc.clone();if i<d.marks.len(){d.marks.remove(i);e.apply(d)?;}},
         14=>{let mut d=e.doc.clone();d.crop=None;e.apply(d)?;}
-        100..=109=>{let(tool,label)=TOOLS[id-100];e.edited();e.chrome.scan_mode=false;e.tool=tool;e.original_mode=false;SetWindowTextW(h,platform::wide(format!("Buddy image markup · {label}")).as_ptr());}
+        100..=109=>{let(tool,label)=TOOLS[id-100];e.edited();e.chrome.scan_mode=false;e.tool=tool;if tool!=Tool::Select{e.selected=None;}if e.original_mode{e.original_mode=false;e.refresh_matte();}SetWindowTextW(h,platform::wide(format!("Buddy image markup · {label}")).as_ptr());}
         200..=205=>e.ink=controls::COLORS[id-200],
         210..=212=>e.width=[2,4,9][id-210],_=>controls::command(h,e,id)?
     }
@@ -247,7 +430,7 @@ unsafe fn finish_scan(h:HWND,e:&mut Editor)->Result<(),String> {
     let (revision,copy)=(*revision,*copy);
     KillTimer(h,1);
     e.pending=None;
-    if revision!=e.revision{return Err("The image changed during the scan.".into());}
+    if revision!=e.revision{return Ok(());}
     let scan=result?;
     if scan.text.trim().is_empty(){return Err("No text found.".into());}
     let title=if copy {
@@ -309,6 +492,25 @@ unsafe fn text_pointer(h:HWND,e:&mut Editor,lp:LPARAM,stage:u8)->Result<(),Strin
     if stage==2{e.selecting_text=false;ReleaseCapture();}
     InvalidateRect(h,null(),1);Ok(())
 }
+unsafe fn begin_drag(h:HWND,e:&mut Editor,lp:LPARAM)->Result<(),String>{
+    if e.original_mode{return Ok(())}
+    let Some(p)=e.point(h,lp,false)else{return Ok(())};
+    let (_,_,w,_)=e.layout(h);let tolerance=e.chrome.px(9)as f64*e.view().width as f64/w as f64;
+    e.handle=e.selected.and_then(|i|e.doc.marks.get(i)).and_then(|m|handles(m).into_iter()
+        .map(|(handle,pt)|(handle,((pt.i-p.i)as f64).hypot((pt.j-p.j)as f64)))
+        .filter(|(_,dist)|*dist<=tolerance).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(handle,_)|handle));
+    if e.handle.is_none(){
+        if e.tool==Tool::Text{return controls::start_text(h,e,lp);}
+        e.selected=if e.tool==Tool::Select{e.doc.marks.iter().rposition(|m|{let[l,t,r,b]=bounds(m);p.i>=l-5&&p.j>=t-5&&p.i<=r+5&&p.j<=b+5})}else{None};
+    }
+    if e.tool==Tool::Crop&&e.handle.is_none(){
+        let mut shade=e.matte.as_ref().unwrap_or_else(||e.view()).clone();
+        for px in shade.pixels.chunks_exact_mut(4){for c in &mut px[..3]{*c=(u16::from(*c)*45/100)as u8;}}
+        e.crop_shade=Some(shade);
+    }
+    e.drag=vec![p];SetCapture(h);InvalidateRect(h,null(),0);
+    Ok(())
+}
 unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
     if msg==WM_NCCREATE {let cs=&*(lp as *const CREATESTRUCTW);SetWindowLongPtrW(h,GWLP_USERDATA,cs.lpCreateParams as isize);}
     if msg==WM_DESTROY { SetWindowLongPtrW(h,GWLP_USERDATA,0); PostQuitMessage(0); return 0; }
@@ -321,10 +523,26 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
         WM_DRAWITEM if lp!=0=>{controls::draw(h,e,&*(lp as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT));return 1;}
         WM_CTLCOLORLISTBOX|WM_CTLCOLOREDIT=>{let (_,field,ink,_)=e.chrome.overlay.colors;let dc=wp as HDC;SetTextColor(dc,ink);SetBkColor(dc,field);SetDCBrushColor(dc,field);return GetStockObject(DC_BRUSH)as _;}
         WM_ERASEBKGND=>return 1,
-        WM_PAINT|WM_PRINT|WM_PRINTCLIENT=>{let mut ps=PAINTSTRUCT::default();let dc=if msg==WM_PAINT{BeginPaint(h,&mut ps)}else{wp as HDC};if dc.is_null(){return 0}let save=SaveDC(dc);let(l,t,w,ht)=e.layout(h);let b=e.view();let mut client=RECT::default();GetClientRect(h,&mut client);
+        WM_PAINT|WM_PRINT|WM_PRINTCLIENT=>{let mut ps=PAINTSTRUCT::default();let dc=if msg==WM_PAINT{BeginPaint(h,&mut ps)}else{wp as HDC};if dc.is_null(){return 0}let save=SaveDC(dc);let(l,t,w,ht)=e.layout(h);let draft=e.drag.last().filter(|_|e.drag.len()>1&&(e.tool!=Tool::Crop||e.handle.is_some()))
+                .and_then(|&p|e.draft(p,GetKeyState(VK_SHIFT as i32)<0).ok().flatten());
+            let preview=draft.as_ref().map(|doc|e.preview(doc));
+            let b=preview.as_ref().or(e.matte.as_ref()).unwrap_or_else(||e.view());let mut client=RECT::default();GetClientRect(h,&mut client);
             controls::paint(h,e,dc,client);controls::clip_history(e,dc,client);let stage=e.chrome.stage(client);IntersectClipRect(dc,0,stage.top-e.chrome.px(14),client.right,client.bottom-e.chrome.px(27));SetStretchBltMode(dc,HALFTONE);StretchDIBits(dc,l,t,w,ht,0,0,b.width as i32,b.height as i32,b.pixels.as_ptr().cast(),&info(b),DIB_RGB_COLORS,SRCCOPY);
             let crop=if e.original_mode{[0;4]}else{e.doc.crop.unwrap_or([0;4])};let xy=|p:Point|(l+((p.i-crop[0])as i64*w as i64/b.width as i64)as i32,t+((p.j-crop[1])as i64*ht as i64/b.height as i64)as i32);
-            if let Some(idx)=e.selected.filter(|&i|i<e.doc.marks.len()&&!e.original_mode){let [x,y,r,b]=bounds(&e.doc.marks[idx]);let(l,t)=xy(Point{i:x,j:y});let(r,b)=xy(Point{i:r,j:b});DrawFocusRect(dc,&RECT{left:l,top:t,right:r.max(l+5),bottom:b.max(t+5)});}
+            if let Some(shade)=e.crop_shade.as_ref().filter(|_|e.drag.len()>1){
+                let (x1,y1)=xy(e.drag[0]);let (x2,y2)=xy(*e.drag.last().unwrap());
+                let selection=RECT{left:x1.min(x2),top:y1.min(y2),right:x1.max(x2),bottom:y1.max(y2)};
+                let state=SaveDC(dc);ExcludeClipRect(dc,selection.left,selection.top,selection.right,selection.bottom);
+                StretchDIBits(dc,l,t,w,ht,0,0,shade.width as i32,shade.height as i32,shade.pixels.as_ptr().cast(),&info(shade),DIB_RGB_COLORS,SRCCOPY);
+                RestoreDC(dc,state);DrawFocusRect(dc,&selection);
+            }
+            let displayed_doc=draft.as_ref().unwrap_or(&e.doc);
+            if let Some(mark)=e.selected.filter(|_|!e.original_mode&&!e.chrome.scan_mode).and_then(|i|displayed_doc.marks.get(i)){
+                let [x,y,r,b]=bounds(mark);let(l,t)=xy(Point{i:x,j:y});let(r,b)=xy(Point{i:r,j:b});
+                DrawFocusRect(dc,&RECT{left:l,top:t,right:r.max(l+1),bottom:b.max(t+1)});
+                let radius=e.chrome.px(4).max(2);
+                for (_,point) in handles(mark){let(x,y)=xy(point);Ellipse(dc,x-radius,y-radius,x+radius+1,y+radius+1);}
+            }
             if let Some(scan)=&e.words {
                 let selection=e.text_selection.map(|(a,b)|(a.min(b),a.max(b)));
                 let mut start=0;
@@ -345,8 +563,8 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
                     if line.is_empty(){start+=1;}
                 }
             }
-            if e.drag.len()>1{let pen=CreatePen(PS_SOLID,2,colorref(e.ink));let last=SelectObject(dc,pen);let (x,y)=xy(e.drag[0]);MoveToEx(dc,x,y,null_mut());for p in &e.drag[1..]{let (x,y)=xy(*p);LineTo(dc,x,y);}SelectObject(dc,last);DeleteObject(pen);}RestoreDC(dc,save);if msg==WM_PAINT{EndPaint(h,&ps);}else if lp as i32&PRF_CHILDREN!=0{controls::print_controls(h,e,dc);}Ok(())}
-        WM_TIMER if wp==1=>{let result=finish_scan(h,e);controls::layout(h,e);result},
+            RestoreDC(dc,save);if msg==WM_PAINT{EndPaint(h,&ps);}else if lp as i32&PRF_CHILDREN!=0{controls::print_controls(h,e,dc);}Ok(())}
+        WM_TIMER if wp==1=>{let result=finish_scan(h,e);if e.pending.is_none(){controls::layout(h,e);}result},
         WM_SIZE=>{controls::layout(h,e);InvalidateRect(h,null(),1);Ok(())}
         WM_COMMAND if lp==0||(wp>>16)==BN_CLICKED as usize=>command(h,e,wp&65535),
         WM_COMMAND if wp&65535==405&&(wp>>16)==LBN_SELCHANGE as usize=>controls::select_history(h,e),
@@ -354,20 +572,20 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
         WM_KEYDOWN=>{let ctrl=GetKeyState(VK_CONTROL as i32)<0;
             if ctrl&&wp==67&&e.words.is_some(){command(h,e,8)}
             else if ctrl&&wp==65&&e.words.is_some(){let len=text_content(e.words.as_ref().unwrap()).chars().count();e.text_selection=Some((0,len));InvalidateRect(h,null(),1);Ok(())}
-            else if wp==27 {e.drag.clear();e.selecting_text=false;e.panning=None;ReleaseCapture();InvalidateRect(h,null(),1);Ok(())}
+            else if wp==27 {e.clear_drag();e.selecting_text=false;e.panning=None;ReleaseCapture();InvalidateRect(h,null(),1);Ok(())}
             else if wp==VK_DELETE as usize {command(h,e,13)}else if ctrl&&wp==90 {command(h,e,11)}else if ctrl&&wp==89{command(h,e,12)}else{return DefWindowProcW(h,msg,wp,lp);}}
         WM_MOUSEWHEEL=>command(h,e,if ((wp>>16)as i16)>0{300}else{301}),
         WM_MBUTTONDOWN=>{e.panning=Some(((lp as i16)as i32,((lp>>16)as i16)as i32));SetCapture(h);Ok(())}
         WM_MBUTTONUP=>{e.panning=None;ReleaseCapture();Ok(())}
-        WM_MOUSEMOVE if e.panning.is_some()=>{let last=e.panning.unwrap();let next=((lp as i16)as i32,((lp>>16)as i16)as i32);e.pan.0+=next.0-last.0;e.pan.1+=next.1-last.1;e.panning=Some(next);InvalidateRect(h,null(),1);Ok(())}
-        WM_LBUTTONDOWN if e.tool==Tool::Text&&e.words.is_none()&&!e.original_mode=>controls::start_text(h,e,lp),
-        WM_LBUTTONDOWN if e.chrome.scan_mode&&e.words.is_some()=>text_pointer(h,e,lp,0),
+        WM_MOUSEMOVE if e.panning.is_some()=>{let last=e.panning.unwrap();let next=((lp as i16)as i32,((lp>>16)as i16)as i32);e.pan.0+=next.0-last.0;e.pan.1+=next.1-last.1;e.panning=Some(next);e.clamp_pan(h);InvalidateRect(h,null(),1);Ok(())}
+
+        WM_LBUTTONDOWN if e.chrome.scan_mode=>text_pointer(h,e,lp,0),
         WM_MOUSEMOVE if e.selecting_text=>text_pointer(h,e,lp,1),
         WM_LBUTTONUP if e.selecting_text=>text_pointer(h,e,lp,2),
-        WM_LBUTTONDOWN=>{if !e.original_mode{if let Some(p)=e.point(h,lp,false){e.drag=vec![p];if e.tool==Tool::Select{e.selected=e.doc.marks.iter().rposition(|m|{let[l,t,r,b]=bounds(m);p.i>=l-5&&p.j>=t-5&&p.i<=r+5&&p.j<=b+5});}SetCapture(h);InvalidateRect(h,null(),0);}}Ok(())}
-        WM_MOUSEMOVE=>{if !e.drag.is_empty(){if let Some(p)=e.point(h,lp,true){if e.tool!=Tool::Pen{e.drag.truncate(1);}if e.drag.len()<10_000&&e.drag.last()!=Some(&p){e.drag.push(p);}InvalidateRect(h,null(),0);}}Ok(())}
-        WM_LBUTTONUP=>{if e.drag.is_empty(){return 0;}let p=e.point(h,lp,true).unwrap_or(e.drag[0]);let r=e.finish(p,GetKeyState(VK_SHIFT as i32)<0);e.drag.clear();ReleaseCapture();InvalidateRect(h,null(),1);r}
-        WM_CAPTURECHANGED|WM_KILLFOCUS=>{e.drag.clear();e.panning=None;e.selecting_text=false;Ok(())}
+        WM_LBUTTONDOWN=>begin_drag(h,e,lp),
+        WM_MOUSEMOVE=>{if !e.drag.is_empty(){if let Some(p)=e.point(h,lp,true){if e.tool!=Tool::Pen||e.handle.is_some(){e.drag.truncate(1);}if e.drag.len()<10_000&&e.drag.last()!=Some(&p){e.drag.push(p);}InvalidateRect(h,null(),0);}}Ok(())}
+        WM_LBUTTONUP=>{if e.drag.is_empty(){return 0;}let p=e.point(h,lp,true).unwrap_or(e.drag[0]);let r=e.finish(p,GetKeyState(VK_SHIFT as i32)<0);e.clear_drag();ReleaseCapture();controls::layout(h,e);InvalidateRect(h,null(),1);r}
+        WM_CAPTURECHANGED|WM_KILLFOCUS=>{e.clear_drag();e.panning=None;e.selecting_text=false;InvalidateRect(h,null(),0);Ok(())}
         _=>return DefWindowProcW(h,msg,wp,lp)
     };
     if let Err(message)=result{SetWindowTextW(h,platform::wide(format!("Buddy markup · {message}")).as_ptr());InvalidateRect(h,null(),0);}
@@ -375,6 +593,34 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]
+    fn fuzzy_redaction_softens_an_edge_and_preserves_pixels_outside_the_selection(){
+        let mut image=Bitmap{width:64,height:16,pixels:vec![255;64*16*4]};
+        for y in 0..16{for x in 0..32{image.pixels[(y*64+x)*4..(y*64+x)*4+3].fill(0);}}
+        fuzzy_redact(&mut image,[8,2,55,13],4);
+        let pixel=|x:usize,y:usize|image.pixels[(y*64+x)*4];
+        assert_eq!((pixel(31,1),pixel(32,1)),(0,255));
+        assert!(pixel(30,8)>0&&pixel(33,8)<255&&pixel(30,8)<pixel(33,8));
+    }
+    #[test]
+    fn portrait_geometry_uses_the_monitor_and_selected_anchor(){
+        let work=RECT{left:-1280,top:20,right:0,bottom:820};
+        assert_eq!(controls::image_geometry(work,1.,"top-center",900,1100),[-1110,20,940,720]);
+        assert_eq!(controls::image_geometry(work,1.,"top-right",60,60),[-852,20,840,300]);
+        assert_eq!(controls::image_geometry(work,1.5,"top-left",2400,800),[-1262,20,1152,720]);
+    }
+    #[test]
+    fn corner_resize_keeps_its_anchor_and_stroke_opacity(){
+        let mut mark=Mark{tool:Tool::Rectangle,points:vec![Point{i:3,j:3},Point{i:16,j:16}],text:String::new(),ink:[30,60,90],width:4,opacity:50,font_size:28};
+        transform(&mut mark,Some(Handle::Corner{west:true,north:false}),Point{i:2,j:-4},[0,0,19,19]);
+        assert_eq!(bounds(&mark),[5,3,16,12]);
+        let mut image=Bitmap{width:20,height:20,pixels:[255,0,255,0].repeat(400)};
+        draw_mark(&mut image,&mark);
+        let pixel=|x,y|&image.pixels[(y*20+x)*4..(y*20+x)*4+4];
+        assert_eq!(pixel(5usize,8usize),&[30,60,90,127]);
+        assert_eq!(pixel(5,3),pixel(5,8));
+        assert_eq!(pixel(10,8),&[255,0,255,0]);
+    }
     #[test]
     fn legacy_markup_keeps_original_ink_and_size(){
         let bytes=br#"{"marks":[{"tool":"Rectangle","points":[{"i":1,"j":1},{"i":3,"j":3}],"text":"","ink":[0,0,255],"width":2}],"crop":null}"#;
@@ -396,17 +642,40 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
     #[ignore="run alone with --ignored --test-threads=1; uses its own Windows window station"]
     fn private_desktop_markup_window(){
         platform::isolation_test::with_private_desktop(||{
-            let original=Bitmap{width:64,height:64,pixels:vec![255;64*64*4]};
+            let original=if let Some(path)=std::env::var_os("BUDDY_MARKUP_TEST_IMAGE"){
+                Bitmap::from_png(&std::fs::read(path).unwrap()).unwrap()
+            }else{
+                let mut image=Bitmap{width:90,height:110,pixels:vec![255;90*110*4]};
+                for px in image.pixels[90*80*4..].chunks_exact_mut(4){px.copy_from_slice(&[255,0,255,0]);}image
+            };
+            let mut overlay=Overlay::default();
+            let work=RECT{left:0,top:0,right:1280,bottom:800};
+            overlay.geometry=controls::image_geometry(work,1.,"top-center",original.width,original.height);
             let file=std::env::temp_dir().join(format!("buddy-markup-{}-{}.dpapi",std::process::id(),super::super::now()));
             let e=RefCell::new(Editor{
-                chrome:EditorChrome::new(Overlay::default()),revision:0,pending:None,words:None,text_selection:None,selecting_text:false,zoom:1.0,pan:(0,0),panning:None,shown:original.clone(),original,doc:Document::default(),file:file.clone(),
-                undo:vec![],redo:vec![],tool:Tool::Pen,ink:[0,0,255],width:2,drag:vec![],selected:None,original_mode:false,edit:null_mut()
+                chrome:EditorChrome::new(overlay),revision:0,pending:None,words:None,text_selection:None,selecting_text:false,zoom:1.0,pan:(0,0),panning:None,shown:original.clone(),original,doc:Document::default(),file:file.clone(),
+                undo:vec![],redo:vec![],handle:None,matte:None,crop_shade:None,tool:Tool::Select,ink:controls::COLORS[0],width:4,drag:vec![],selected:None,original_mode:false,edit:null_mut()
             });
+            e.borrow_mut().refresh_matte();
             unsafe{window(&e,|h|{
                 SendMessageW(h,WM_COMMAND,103,0);
                 assert!(e.borrow().tool==Tool::Rectangle);
                 let(l,t,w,ht)=e.borrow().layout(h);
                 let loc=|n:i32|((l+w*n/10)as isize&0xffff) | (((t+ht*n/10)as isize&0xffff)<<16);
+                SendMessageW(h,WM_LBUTTONDOWN,0,loc(2));
+                SendMessageW(h,WM_MOUSEMOVE,0,loc(6));
+                let mut client=RECT::default();GetClientRect(h,&mut client);
+                let frame=crate::island_capture_test::render(h,client);
+                let px=|x:i32,y:i32|frame.get_pixel((l+w*x/10)as u32,(t+ht*y/10)as u32).0;
+                // HALFTONE resampling dithers display colors. Check the image pixels separately on Copy.
+                let near=|actual:[u8;4],target:[u8;3]|actual[..3].iter().zip(target).all(|(a,b)|a.abs_diff(b)<=10);
+                assert!(near(px(2,4),[229,57,53]),"live rectangle must show its left edge");
+                assert!(!near(px(4,4),[229,57,53]),"no diagonal through the rectangle");
+                assert!(near(px(5,9),[17,22,26]),"transparent PNG uses the canvas backdrop");
+                if let Some(dir)=std::env::var_os("BUDDY_UI_CAPTURE_DIR"){frame.save(PathBuf::from(dir).join("native-image-editor-drag.png")).unwrap();}
+                assert!(e.borrow().doc.marks.is_empty());
+                SendMessageW(h,WM_COMMAND,442,0);
+                assert!(e.borrow().drag.is_empty());
                 SendMessageW(h,WM_LBUTTONDOWN,0,loc(2));
                 SendMessageW(h,WM_MOUSEMOVE,0,loc(6));
                 SendMessageW(h,WM_LBUTTONUP,0,loc(6));
@@ -415,6 +684,7 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
                     let bytes=crate::storage::read_protected(&file,1024*1024).unwrap();
                     let doc:Document=serde_json::from_slice(&bytes).unwrap();
                     assert_eq!(doc.marks.len(),1);
+                    assert_eq!(saved_bitmap(&file,e.borrow().original.clone()).unwrap().pixels,e.borrow().shown.pixels);
                     assert!(!std::fs::read(&file).unwrap().windows(9).any(|s|s==b"Rectangle"));
                     SendMessageW(h,WM_COMMAND,11,0);
                     assert!(e.borrow().doc.marks.is_empty());
@@ -428,6 +698,18 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
                     println!("Real editor denied a save when Windows user encryption was unavailable.");
                     assert!(e.borrow().doc.marks.is_empty());
                 }
+                SendMessageW(h,WM_COMMAND,109,0);
+                SendMessageW(h,WM_LBUTTONDOWN,0,loc(2));SendMessageW(h,WM_MOUSEMOVE,0,loc(6));
+                let crop_frame=crate::island_capture_test::render(h,client);
+                let at=|n:i32|((l+w*n/10)as u32,(t+ht*n/10)as u32);
+                if let Some(dir)=std::env::var_os("BUDDY_UI_CAPTURE_DIR"){crop_frame.save(PathBuf::from(dir).join("native-image-editor-crop.png")).unwrap();}
+                let (x,y)=at(8);let before=frame.get_pixel(x,y);let after=crop_frame.get_pixel(x,y);
+                assert!(after[0]<before[0]||after[1]<before[1]||after[2]<before[2],"crop dims excluded pixels");
+                let (x,y)=at(4);assert_eq!(frame.get_pixel(x,y),crop_frame.get_pixel(x,y));
+                let editor=e.borrow();let start=editor.drag[0];let end=*editor.drag.last().unwrap();
+                let crop=editor.draft(end,false).unwrap().unwrap().crop.unwrap();
+                assert_eq!((crop[2]-crop[0]+1,crop[3]-crop[1]+1),(end.i-start.i,end.j-start.j));
+                drop(editor);SendMessageW(h,WM_COMMAND,442,0);
                 SendMessageW(h,WM_COMMAND,1,0);
                 let Some(platform::Clip::Image(img))=platform::read_clip(h,true).unwrap()else{panic!("No image copied")};
                 assert_eq!(img.pixels,e.borrow().shown.pixels);

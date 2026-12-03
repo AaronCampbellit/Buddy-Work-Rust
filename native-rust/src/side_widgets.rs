@@ -127,7 +127,7 @@ fn specs(k:Kind)->&'static[Spec]{match k{Kind::Camera=>CAMERA,Kind::Focus=>FOCUS
 struct Thumbnail {width:i32,height:i32,bgra:Vec<u8>}
 impl Thumbnail {
     fn load(ui:&Ui,id:&str)->Option<Self>{
-        let rgba=workspace::widget_thumbnail(ui,id,720,400).ok()?;
+        let rgba=workspace::clipboard_thumbnail(ui,id,720,400).ok()?;
         let (width,height)=(rgba.width()as i32,rgba.height()as i32);
         let mut bgra=rgba.into_raw();let field=ui.appearance.1;
         for pixel in bgra.chunks_exact_mut(4){
@@ -387,6 +387,16 @@ fn button<'a>(c:&Card,s:Spec)->(&'a str,bool){
     }
 }
 
+pub(crate) fn refresh_clipboard_image(ui:&Ui){
+    STRIP.with(|slot|{
+        if let Some(strip)=slot.borrow_mut().as_mut(){
+            if let Some(card)=strip.cards.iter_mut().find(|c|c.kind==Kind::Clip&&!c.data.image.is_empty()){
+                card.image=Thumbnail::load(ui,&card.data.image);
+                unsafe{RedrawWindow(card.handle,null(),null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);}
+            }
+        }
+    });
+}
 pub fn set_opacity(alpha:u8){
     STRIP.with(|s|if let Ok(mut state)=s.try_borrow_mut(){
         if let Some(strip)=state.as_mut().filter(|strip|strip.shown){unsafe{strip.set_opacity(alpha);}}

@@ -2,7 +2,7 @@
 //! annotations remain owned by the editor thread, including OCR selection.
 use super::*;
 use crate::chrome::{self,fill,inset,mix,panel,text};
-use windows_sys::Win32::UI::{Controls::{DRAWITEMSTRUCT,ODS_DISABLED,ODS_FOCUS,ODS_NOFOCUSRECT,ODS_SELECTED},
+use windows_sys::Win32::UI::{Controls::{EM_SETLIMITTEXT,DRAWITEMSTRUCT,ODS_DISABLED,ODS_FOCUS,ODS_NOFOCUSRECT,ODS_SELECTED},
     Input::KeyboardAndMouse::{EnableWindow,SetFocus}};
 pub(super) const COLORS:[[u8;3];6]=[[53,57,229],[245,141,37],[0,214,255],[111,199,48],[255;3],[17;3]];
 const LEFT:u32=DT_SINGLELINE|DT_VCENTER|DT_LEFT;
@@ -21,12 +21,25 @@ impl Overlay{
         Err(format!("Cannot open the image editor on this desktop: {}",std::io::Error::last_os_error()))
     }
 
-    pub(super) fn for_ui(ui:&crate::Ui)->Self{
-        let geometry=crate::island::frame().expanded_body;let mut origin=POINT{x:geometry.left,y:geometry.top};
-        unsafe{ClientToScreen(ui.hwnd.0,&mut origin);}
-        Self{owner:ui.hwnd.0 as usize,desktop:unsafe{GetThreadDesktop(windows_sys::Win32::System::Threading::GetCurrentThreadId())}as usize,geometry:[origin.x,origin.y,(geometry.right-geometry.left).max(320),(geometry.bottom-geometry.top).max(200)],
-            colors:ui.appearance,scale:crate::shell::dpi(ui.hwnd.0)as f32/96.*ui.zoom as f32/100.}
+    pub(super) fn for_ui(ui:&crate::Ui,image:&Bitmap)->Self{
+        let scale=crate::shell::dpi(ui.hwnd.0)as f32/96.*ui.zoom as f32/100.;
+        let mut monitor=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>()as u32,..Default::default()};
+        let work=if unsafe{GetMonitorInfoW(MonitorFromWindow(ui.hwnd.0,MONITOR_DEFAULTTONEAREST),&mut monitor)}!=0{monitor.rcWork}
+            else{RECT{left:0,top:0,right:1024,bottom:768}};
+        let geometry=image_geometry(work,scale,crate::core::setting(ui,"position","top-center"),image.width,image.height);
+        Self{owner:ui.hwnd.0 as usize,desktop:unsafe{GetThreadDesktop(windows_sys::Win32::System::Threading::GetCurrentThreadId())}as usize,
+            geometry,colors:ui.appearance,scale}
     }
+}
+pub(super) fn image_geometry(work:RECT,scale:f32,placement:&str,width:usize,height:usize)->[i32;4]{
+    let available=work.right-work.left;
+    let scaled=|n:usize|(n as f32*scale).round()as i32;
+    let w=scaled((width+40).max(840)).min(available*9/10).max(1);
+    let h=scaled((height+82).max(300)).min((work.bottom-work.top)*9/10).max(1);
+    let margin=scaled(12).min((available-w)/2);
+    let offset=match placement{"top-left"=>margin,"top-right"=>available-w-margin,_=>(available-w+1)/2};
+    [work.left+offset,work.top,w,h]
+
 }
 pub(super) struct EditorChrome{
     pub overlay:Overlay, pub opacity:u32,pub font_size:i32,history:bool,text_point:Option<Point>,pub scan_mode:bool,
@@ -65,21 +78,21 @@ pub(super) unsafe fn create(h:HWND,e:&mut Editor){
     for(i,name)in["Red","Blue","Yellow","Green","White","Black"].into_iter().enumerate(){create_child(h,e,"BUTTON",name,200+i,BS_OWNERDRAW as u32);}
     for &(id,name)in EXTRA{create_child(h,e,"BUTTON",name,id,BS_OWNERDRAW as u32);}
     create_child(h,e,"LISTBOX","Tool history",405,WS_VSCROLL|(LBS_NOTIFY|LBS_NOINTEGRALHEIGHT)as u32);
-    e.edit=create_child(h,e,"EDIT","",450,ES_AUTOHSCROLL as u32);SendMessageW(e.edit,0x1501,1,platform::wide("Type here…").as_ptr()as _);
+    e.edit=create_child(h,e,"EDIT","",450,(ES_MULTILINE|ES_WANTRETURN|ES_AUTOVSCROLL)as u32);SendMessageW(e.edit,EM_SETLIMITTEXT,2000,0);SendMessageW(e.edit,0x1501,1,platform::wide("Type here…").as_ptr()as _);
 }
 pub(super) unsafe fn layout(h:HWND,e:&mut Editor){
     let mut r=RECT::default();GetClientRect(h,&mut r);let c=&e.chrome;let radius=c.px(22);let w=c.dip(r.right);let height=c.dip(r.bottom);
     let mut keep=Vec::new();
     let mut place=|id:usize,x,y,ww,hh|{let child=GetDlgItem(h,id as _);SetWindowPos(child,null_mut(),c.px(x),c.px(y),c.px(ww),c.px(hh),SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);keep.push(id);};
     let mut x=7;
-    let compact=w<800;
-    let buttons=if w<575{7}else{10};
+    let compact=w<840;
+    let buttons=if w<575{((w-294)/23).clamp(0,10)as usize}else{10};
     let step=if w<650{23}else{26};
     for i in 0..buttons{place(100+i,x,7,step-1,28);x+=step;}
     x+=5;
     for id in [11,12,13,401]{place(id,x,7,23,28);x+=25;}
     x+=4;
-    if w>620{for i in 0..6{place(200+i,x,12,15,17);x+=15;}x+=4;}
+    if w>=650{for i in 0..6{place(200+i,x,12,15,17);x+=15;}x+=4;}
     if !compact{
         place(420,x,8,19,26);place(421,x+58,8,19,26);x+=82;
         place(422,x,8,19,26);place(423,x+58,8,19,26);x+=82;
@@ -99,7 +112,7 @@ pub(super) unsafe fn layout(h:HWND,e:&mut Editor){
         (7,e.pending.is_none()),(420,e.width>1),(421,e.width<24),(422,e.chrome.opacity>10),(423,e.chrome.opacity<100),(301,e.zoom>0.25),(300,e.zoom<3.)]{EnableWindow(GetDlgItem(h,id),enabled as _);}
     if e.chrome.history && e.chrome.history_revision!=e.revision{
         let list=GetDlgItem(h,405);SendMessageW(list,WM_SETREDRAW,0,0);SendMessageW(list,LB_RESETCONTENT,0,0);
-        for(i,mark)in e.doc.marks.iter().enumerate().rev(){let tool=TOOLS.iter().find(|(t,_)|*t==mark.tool).map_or("Annotation",|p|p.1);
+        for(i,mark)in e.doc.marks.iter().enumerate().rev(){let tool=if mark.tool==Tool::Redact{"Pixelate"}else{TOOLS.iter().find(|(t,_)|*t==mark.tool).map_or("Annotation",|p|p.1)};
             SendMessageW(list,LB_ADDSTRING,0,platform::wide(format!("{tool}    ·    Use {}",i+1)).as_ptr()as _);}
         if e.doc.marks.is_empty(){SendMessageW(list,LB_ADDSTRING,0,platform::wide("No tool use yet").as_ptr()as _);}
         SendMessageW(list,WM_SETREDRAW,1,0);e.chrome.history_revision=e.revision;
@@ -127,7 +140,7 @@ pub(super) unsafe fn paint(h:HWND,e:&Editor,dc:HDC,r:RECT){
     text(dc,rect(10,height-26,(w-300).max(55),25),status,c.fonts[1],muted,LEFT);
     let b=e.view();let state=if e.original_mode{"Original".into()}else{format!("{} annotation{}",e.doc.marks.len(),if e.doc.marks.len()==1{""}else{"s"})};
     text(dc,rect(w-278,height-26,182,25),&format!("{} × {}px · {state}",b.width,b.height),c.fonts[1],muted,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
-    if w>=800{
+    if w>=840{
         for(id,value)in[(420,format!("{} px",e.width)),(422,format!("{} %",c.opacity))]{
             let mut button=RECT::default();GetWindowRect(GetDlgItem(h,id),&mut button);let mut p=POINT{x:button.right,y:button.top};ScreenToClient(h,&mut p);
             let r=chrome::rect(p.x,p.y,c.px(39),c.px(26));panel(dc,r,0,field,edge);text(dc,r,&value,c.fonts[1],ink,CENTER);
@@ -199,7 +212,7 @@ pub(super) unsafe fn start_text(h:HWND,e:&mut Editor,lp:isize)->Result<(),String
     let x=lp as i16 as i32;let y=(lp>>16)as i16 as i32;
     let mut r=RECT::default();GetClientRect(h,&mut r);
     e.chrome.text_point=Some(p);SetWindowTextW(e.edit,platform::wide("").as_ptr());
-    SetWindowPos(e.edit,HWND_TOP,x.min(r.right-e.chrome.px(130)),y,e.chrome.px(130),e.chrome.px(28),SWP_SHOWWINDOW);SetFocus(e.edit);Ok(())
+    SetWindowPos(e.edit,HWND_TOP,x.min(r.right-e.chrome.px(200)).max(0),y.min(r.bottom-e.chrome.px(60)).max(0),e.chrome.px(200),e.chrome.px(60),SWP_SHOWWINDOW);SetFocus(e.edit);Ok(())
 }
 pub(super) unsafe fn command(h:HWND,e:&mut Editor,id:usize)->Result<(),String>{
     match id{
@@ -220,7 +233,7 @@ pub(super) unsafe fn command(h:HWND,e:&mut Editor,id:usize)->Result<(),String>{
         }
         440|441=>{
             let Some(p)=e.chrome.text_point.take()else{return Ok(())};
-            let value=crate::ui::window_text(e.edit,513);
+            let value=crate::ui::window_text(e.edit,2049);
             let result=if id==440&&!value.trim().is_empty(){e.drag=vec![p];let r=e.finish(p,false);e.drag.clear();r}else{Ok(())};
             ShowWindow(e.edit,SW_HIDE);SetFocus(h);result?;
         }

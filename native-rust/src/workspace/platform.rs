@@ -30,8 +30,18 @@ pub(crate) fn formatted_clipboard(hwnd:HWND,limit:usize)->Option<(Option<Vec<u8>
 }
 fn png_format()->u32 {unsafe{RegisterClipboardFormatW(wide("PNG").as_ptr())}}
 pub(super) enum Clip {Text(String),Image(Bitmap)}
+static LAST_IMAGE_COPY:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(u64::MAX);
+pub(super) fn read_history_change(hwnd:HWND)->Result<(u32,Option<Clip>),String>{
+    let _guard=Clipboard::open(hwnd)?;
+    let seq=sequence();
+    let value=if LAST_IMAGE_COPY.load(std::sync::atomic::Ordering::Acquire)==u64::from(seq){None}else{decode_clip(false)?};
+    Ok((seq,value))
+}
 pub(super) fn read_clip(hwnd:HWND,only_image:bool)->Result<Option<Clip>,String>{
     let _guard=Clipboard::open(hwnd)?;
+    decode_clip(only_image)
+}
+fn decode_clip(only_image:bool)->Result<Option<Clip>,String>{
     if let Some(bytes)=global_bytes(png_format(),MAX_IMAGE) {
         if let Ok(image)=Bitmap::from_png(&bytes){return Ok(Some(Clip::Image(image)));}
     }
@@ -74,7 +84,11 @@ pub(super) fn copy_text(hwnd:HWND,value:&str)->Result<(),String>{
 pub(super) fn copy_bitmap(hwnd:HWND,img:&Bitmap)->Result<(),String>{
     let png=img.png()?;let dib=img.dib();
     let _guard=replace(hwnd)?;set_data(CF_DIB as u32,&dib)?;
-    set_data(png_format(),&png)
+    set_data(png_format(),&png)?;
+    // Also covers the editor thread. The clipboard lock keeps the sequence and
+    // the pixels paired until the watcher can inspect them.
+    LAST_IMAGE_COPY.store(u64::from(sequence()),std::sync::atomic::Ordering::Release);
+    Ok(())
 }
 pub(super) fn copy_path_item(hwnd:HWND,path:&Path)->Result<(),String>{
     if !path.exists(){return Err("Item is unavailable.".into());}
@@ -293,6 +307,7 @@ pub(super) mod isolation_test {
             assert!(matches!(read_clip(hwnd,false).unwrap(),Some(Clip::Text(s)) if s=="Synthetic clipboard ✓"));
             let bitmap=Bitmap{width:2,height:1,pixels:vec![0,0,255,255,255,0,0,120]};
             copy_bitmap(hwnd,&bitmap).unwrap();
+            assert!(read_history_change(hwnd).unwrap().1.is_none(),"Buddy's image copy should not create another history entry");
             let Some(Clip::Image(actual))=read_clip(hwnd,true).unwrap() else{panic!("No image")};
             assert_eq!(actual.pixels,bitmap.pixels);
             let x=std::env::current_exe().unwrap();copy_path_item(hwnd,&x).unwrap();

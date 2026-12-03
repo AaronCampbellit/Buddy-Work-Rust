@@ -16,6 +16,8 @@ The compact island fits its contents. By default it shows the date and time. Sta
 
 Home shows the selected note’s name once, in the dropdown. In Notes, the narrower selector leaves more room to edit, and the reminder date and remove button sit beside the title. Clipboard now has a **Pinned** filter that works with search. Virtual camera previews appear directly in the studio.
 
+Opening a clipboard image sizes the editor to the image and the available screen. Shapes preview as you drag, the crop tool dims the area you’ll remove, and selected annotations have resize handles. Clipboard history and the pinned clipboard widget both preview and copy the edited image. Copying your edits keeps them in the same history entry. In the editor, **Save** exports the crop and annotations as a PNG. Choose **Save original** in tool history to export the source image. [Compare the original and Rust editors drawing the same rectangle.](docs/screenshots/clipboard-editor-comparison.png)
+
 The downloads above are the published beta.58 packages. To get these changes from this branch, [build Buddy on Windows](#build-from-source).
 
 ## What changed in beta.58

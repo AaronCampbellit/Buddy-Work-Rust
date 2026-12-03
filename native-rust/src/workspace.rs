@@ -1,6 +1,7 @@
 mod bitmap;
 mod files;
 mod markup;
+pub(crate) const MARKUP_CHANGED:u32=windows_sys::Win32::UI::WindowsAndMessaging::WM_APP+84;
 mod platform;
 pub(crate) use platform::formatted_clipboard;
 use crate::Ui;
@@ -57,17 +58,34 @@ pub fn image_png(ui:&Ui,id:&str)->Result<Vec<u8>,String>{
     if format!("{:x}",Sha256::digest(&data))!=id{return Err("Saved image validation failed.".into());}Ok(data)
 }
 pub(crate) fn original_image(ui:&Ui,id:&str)->Result<image::RgbaImage,String>{
-    let mut bitmap=Bitmap::from_png(&image_png(ui,id)?)?;
+    rgba(Bitmap::from_png(&image_png(ui,id)?)?)
+}
+fn rgba(mut bitmap:Bitmap)->Result<image::RgbaImage,String>{
     for p in bitmap.pixels.chunks_exact_mut(4){p.swap(0,2);}
     let w=bitmap.width as u32;let h=bitmap.height as u32;
     image::RgbaImage::from_raw(w,h,bitmap.pixels).ok_or_else(||"Invalid image pixels.".into())
 }
 pub fn widget_thumbnail(ui:&Ui,id:&str,max_w:u32,max_h:u32)->Result<image::RgbaImage,String>{
-    let image=original_image(ui,id)?;
+    Ok(thumbnail(original_image(ui,id)?,max_w,max_h))
+}
+fn edited_image(ui:&Ui,id:&str)->Result<Bitmap,String>{
+    markup::saved_bitmap(&annotation_path(ui,id),Bitmap::from_png(&image_png(ui,id)?)?)
+}
+fn copy_history_image(ui:&Ui,id:&str)->Result<(),String>{
+    platform::copy_bitmap(ui.hwnd.0,&edited_image(ui,id)?)
+}
+pub(crate) fn clipboard_thumbnail(ui:&Ui,id:&str,max_w:u32,max_h:u32)->Result<image::RgbaImage,String>{
+    if !id_valid(id){return Err("Invalid image identifier.".into());}
+    if !annotation_path(ui,id).try_exists().map_err(|e|e.to_string())?{
+        return crate::inline_images::cached_thumbnail(ui,id,max_w,max_h).map(|img|img.as_ref().clone());
+    }
+    Ok(thumbnail(rgba(edited_image(ui,id)?)?,max_w,max_h))
+}
+fn thumbnail(image:image::RgbaImage,max_w:u32,max_h:u32)->image::RgbaImage{
     let (w,h)=image.dimensions();
     let scale=(f64::from(max_w.max(1))/f64::from(w)).min(f64::from(max_h.max(1))/f64::from(h)).min(1.);
-    if scale>=1.{return Ok(image);}
-    Ok(image::imageops::thumbnail(&image,(f64::from(w)*scale).round().max(1.)as u32,(f64::from(h)*scale).round().max(1.)as u32))
+    if scale>=1.{return image;}
+    image::imageops::thumbnail(&image,(f64::from(w)*scale).round().max(1.)as u32,(f64::from(h)*scale).round().max(1.)as u32)
 }
 pub(crate) fn file_card_thumbnail(path:&Path)->Result<image::RgbaImage,String>{
     let mut b=platform::thumbnail(path)?;
@@ -137,7 +155,7 @@ pub fn open_fresh(ui:&mut Ui)->Result<bool,String>{
 pub fn copy_widget(ui:&Ui)->Result<(),String>{
     let (_,row)=widget_row(ui)?;
     match get(&row,0) {
-        "image"=>platform::copy_bitmap(ui.hwnd.0,&Bitmap::from_png(&image_png(ui,get(&row,1))?)?),
+        "image"=>copy_history_image(ui,get(&row,1)),
         "text"|"link"=>platform::copy_text(ui.hwnd.0,get(&row,1)),
         _=>Err("Unknown clipboard item format.".into())
     }
@@ -233,8 +251,8 @@ pub fn tick(ui:&mut Ui){
     let seq=platform::sequence();
     let update=TRACK.with(|t|t.borrow().sequence!=Some(seq));
     let was_running=TRACK.with(|t|t.borrow().sequence.is_some());
-    if update {match platform::read_clip(ui.hwnd.0,false){
-        Ok(value)=>{TRACK.with(|t|t.borrow_mut().sequence=Some(seq));if let Some(clip)=value{
+    if update {match platform::read_history_change(ui.hwnd.0){
+        Ok((seq,value))=>{TRACK.with(|t|t.borrow_mut().sequence=Some(seq));if let Some(clip)=value{
             match remember(ui,clip){
                 Ok(true)=>{
                     if was_running{let row=&ui.records["clipboard"][0];TRACK.with(|t|t.borrow_mut().fresh=Some((now(),get(row,0).into(),get(row,1).into())));}
@@ -409,7 +427,7 @@ fn run_action(ui:&mut Ui,page:&str,action:&str,card:Option<usize>,visible_page:&
         "copy"|"markup"|"save"|"ocr"|"open" if matches!(page,"clipboard"|"markup")=>{
             let(_,r)=current(ui)?;let value=get(&r,1);
             if get(&r,0)=="image"{match action{
-                "copy"=>platform::copy_bitmap(hwnd,&Bitmap::from_png(&image_png(ui,value)?)?)?,
+                "copy"=>copy_history_image(ui,value)?,
                 "markup"|"open"=>view_image(ui,value)?,
                 "save"=>{let Some(path)=platform::choose_files(hwnd,true,false)?.into_iter().next()else{return Ok("Canceled.".into())};fs::write(path,image_png(ui,value)?).map_err(|e|e.to_string())?;}
                 "ocr"=>{let bytes=image_png(ui,value)?;return crate::devices::scan_saved(ui,value,bytes);}

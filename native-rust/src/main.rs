@@ -385,6 +385,7 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         side_widgets::MESSAGE=>{with_ui(|u|side_widgets::command(u,wp));0},
         shell::COMMIT_PAGE=>{with_ui(shell::finish_navigation);0},
         ui::CAMERA_OPTIONS_READY=>{with_ui(|u|u.finish_input_picker());0},
+        workspace::MARKUP_CHANGED=>{with_ui(|u|{u.refresh_clipboard_images();side_widgets::refresh_clipboard_image(u);});0},
         devices::OCR_DONE=>{with_ui(devices::finish_scan);0},
         WM_HSCROLL=>{with_ui(|u|{
             if !u.scale_scroll(lp as _,wp as u16){u.home_seek_scroll(lp as _,wp as u16);}
