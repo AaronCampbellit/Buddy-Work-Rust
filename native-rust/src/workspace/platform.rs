@@ -30,11 +30,19 @@ pub(crate) fn formatted_clipboard(hwnd:HWND,limit:usize)->Option<(Option<Vec<u8>
 }
 fn png_format()->u32 {unsafe{RegisterClipboardFormatW(wide("PNG").as_ptr())}}
 pub(super) enum Clip {Text(String),Image(Bitmap)}
-static LAST_IMAGE_COPY:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(u64::MAX);
+fn buddy_image_format()->u32{unsafe{RegisterClipboardFormatW(wide("Buddy.Work.ImageCopy").as_ptr())}}
+fn own_image_copy()->bool{
+    let pid=std::process::id();
+    if !global_bytes(buddy_image_format(),64).is_some_and(|data|data.starts_with(&pid.to_le_bytes())){return false;}
+    let owner=unsafe{GetClipboardOwner()};
+    let mut owner_pid=0;
+    if !owner.is_null(){unsafe{GetWindowThreadProcessId(owner,&mut owner_pid);}}
+    owner_pid==pid||owner.is_null()
+}
 pub(super) fn read_history_change(hwnd:HWND)->Result<(u32,Option<Clip>),String>{
     let _guard=Clipboard::open(hwnd)?;
     let seq=sequence();
-    let value=if LAST_IMAGE_COPY.load(std::sync::atomic::Ordering::Acquire)==u64::from(seq){None}else{decode_clip(false)?};
+    let value=if own_image_copy(){None}else{decode_clip(false)?};
     Ok((seq,value))
 }
 pub(super) fn read_clip(hwnd:HWND,only_image:bool)->Result<Option<Clip>,String>{
@@ -85,10 +93,9 @@ pub(super) fn copy_bitmap(hwnd:HWND,img:&Bitmap)->Result<(),String>{
     let png=img.png()?;let dib=img.dib();
     let _guard=replace(hwnd)?;set_data(CF_DIB as u32,&dib)?;
     set_data(png_format(),&png)?;
-    // Also covers the editor thread. The clipboard lock keeps the sequence and
-    // the pixels paired until the watcher can inspect them.
-    LAST_IMAGE_COPY.store(u64::from(sequence()),std::sync::atomic::Ordering::Release);
-    Ok(())
+    // Windows can advance the clipboard sequence again when the writer closes it.
+    // Publish the origin alongside the PNG so the watcher reads both under one lock.
+    set_data(buddy_image_format(),&std::process::id().to_le_bytes())
 }
 pub(super) fn copy_path_item(hwnd:HWND,path:&Path)->Result<(),String>{
     if !path.exists(){return Err("Item is unavailable.".into());}
