@@ -4,9 +4,11 @@
 
 Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. To open any of its 17 pages, right-click the island header or tray icon and choose **Workspaces**.
 
-**[Download for Windows x64][setup]** · [Portable ZIP][portable] · [Release notes and checksums][release]
+**[Download the Windows x64 portable preview][preview-zip]** · [Preview release notes and checksum][preview-release]
 
-**Published release 0.1.1-beta.58** · 24.16 MB installer · about 45.66 MB installed on Windows 11 x64
+Extract the ZIP and run `Buddy/Buddy.exe`. This build includes scrollable Home notes, checklist and list editing, and image tool names on hover.
+
+**Beta.58 packages** · [Windows installer][setup] · [Portable ZIP][portable] · [Release notes and checksums][release]
 
 [Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
 
@@ -17,8 +19,6 @@ The compact island fits its contents. By default it shows the date and time. Sta
 Home shows the selected note’s name once, in the dropdown. In Notes, the narrower selector leaves more room to edit, and the reminder date and remove button sit beside the title. Clipboard now has a **Pinned** filter that works with search. Virtual camera previews appear directly in the studio.
 
 Opening a clipboard image sizes the editor to the image and the available screen. Shapes preview as you drag, the crop tool dims the area you’ll remove, and selected annotations have resize handles. Clipboard history and the pinned clipboard widget both preview and copy the edited image. Copying your edits keeps them in the same history entry. In the editor, **Save** exports the crop and annotations as a PNG. Choose **Save original** in tool history to export the source image. [Compare the original and Rust editors drawing the same rectangle.](docs/screenshots/clipboard-editor-comparison.png)
-
-The downloads above are the published beta.58 packages. To get these changes from this branch, [build Buddy on Windows](#build-from-source).
 
 ## What changed in beta.58
 
@@ -227,6 +227,8 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
+[preview-zip]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-4f49e6e/Buddy-Notes-Formatting-x64.zip
+[preview-release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/preview-4f49e6e
 [setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Setup-x64.exe
 [portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
