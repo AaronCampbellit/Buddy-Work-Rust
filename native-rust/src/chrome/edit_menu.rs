@@ -25,6 +25,40 @@ unsafe extern "system" fn edit_proc(
     DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
+/// Consume the key before TranslateMessage can generate a DEL character.
+pub(crate) unsafe fn delete_word(msg: &windows_sys::Win32::UI::WindowsAndMessaging::MSG) -> bool {
+    use windows_sys::Win32::UI::{
+        Controls::{EM_GETSEL, EM_SETSEL, EM_REPLACESEL},
+        Input::KeyboardAndMouse::{GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT},
+        WindowsAndMessaging::*,
+    };
+    let key=msg.wParam as u16;
+    if msg.message!=WM_KEYDOWN || !matches!(key,VK_BACK|VK_DELETE) || GetKeyState(VK_CONTROL as i32)>=0
+        || GetKeyState(VK_MENU as i32)<0 || GetKeyState(VK_SHIFT as i32)<0 {return false;}
+    let h=msg.hwnd;
+    let mut class=[0u16;32];
+    let count=GetClassNameW(h,class.as_mut_ptr(),class.len() as i32);
+    let name=String::from_utf16_lossy(&class[..count as usize]);
+    if !name.eq_ignore_ascii_case("EDIT") && !name.eq_ignore_ascii_case("RICHEDIT50W") {return false;}
+    if GetWindowLongW(h,GWL_STYLE) as u32 & ES_READONLY as u32 !=0 {return true;}
+    let selection=||{
+        let (mut a,mut b)=(0u32,0u32);
+        SendMessageW(h,EM_GETSEL,&mut a as *mut _ as _,&mut b as *mut _ as _);
+        (a,b)
+    };
+    let (a,mut b)=selection();
+    if a==b {
+        // Ask this control to navigate using its own word-break rules.
+        let arrow=if key==VK_BACK {VK_LEFT} else {VK_RIGHT};
+        SendMessageW(h,WM_KEYDOWN,arrow as _,1);
+        b=selection().1;
+        if b==a {return true;}
+        SendMessageW(h,EM_SETSEL,a.min(b) as _,a.max(b) as _);
+    }
+    SendMessageW(h,EM_REPLACESEL,1,windows_sys::w!("") as _);
+    true
+}
+
 /// Windows supplies a fixed, low-contrast color for an edit cue even when
 /// its parent supplies a dark field. Keep the actual cue on the native edit
 /// so accessibility clients still retrieve it and the field value stays empty.

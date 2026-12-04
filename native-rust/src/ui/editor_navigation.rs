@@ -58,7 +58,7 @@ mod tests {
         PostMessageW(target, WM_KEYDOWN, vk as _, ((scan << 16) | 1) as _);
         let mut msg = MSG::default();
         assert_ne!(PeekMessageW(&mut msg, target, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE), 0);
-        if !inline_images::editor_shortcut(&msg) && IsDialogMessageW(root, &msg) == 0 {
+        if !crate::chrome::edit_menu::delete_word(&msg) && !inline_images::editor_shortcut(&msg) && IsDialogMessageW(root, &msg) == 0 {
             TranslateMessage(&msg); DispatchMessageW(&msg);
         }
         while PeekMessageW(&mut msg, target, WM_CHAR, WM_CHAR, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
@@ -110,6 +110,20 @@ mod tests {
                 crate::with_ui(|u|u.navigate(page));
                 for &id in fields {
                     let edit=GetDlgItem(root,id);assert_ne!(GetWindowLongW(edit,GWL_STYLE) as u32 & WS_VISIBLE,0,"{page} visible");
+                    if page=="notes" || id==3305 {
+                        SetFocus(edit);
+                        SetWindowTextW(edit,wide("one café 😀").as_ptr());
+                        SendMessageW(edit,0xb1,4,4);
+                        key(root,VK_BACK,Some(VK_CONTROL));
+                        assert_eq!(window_text(edit,128),"café 😀","delete previous word in {page}");
+                        key(root,VK_DELETE,Some(VK_CONTROL));
+                        assert_eq!(window_text(edit,128),"😀","delete next word in {page}");
+                        key(root,b'Z' as u16,Some(VK_CONTROL));
+                        assert_eq!(window_text(edit,128),"café 😀","word deletion can be undone in {page}");
+                        SendMessageW(edit,0xb1,1,3);
+                        key(root,VK_DELETE,Some(VK_CONTROL));
+                        assert_eq!(window_text(edit,128),"cé 😀","only remove the selection in {page}");
+                    }
                     traversal(root,edit,page);
                     assert_eq!(code(edit,VK_TAB)&((DLGC_WANTALLKEYS|DLGC_WANTTAB)as isize),0);
                     assert_ne!(code(edit,VK_RETURN)&DLGC_WANTALLKEYS as isize,0,"{page} multiline Enter retained");

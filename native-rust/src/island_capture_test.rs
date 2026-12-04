@@ -467,6 +467,29 @@ fn rich_note_uses_theme_on_first_workspace_and_widget_frame(){
                 assert!(pixels>30,"{name} {surface}: only {pixels} body pixels with theme ink {ink:#x} at {x},{y}");
                 if name!="reopened"{continue}
 
+                {
+                    use windows::Win32::UI::Controls::RichEdit::*;
+                    use windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW;
+                    let original=ui::window_text(edit,4096);
+                    let rtf=br#"{\rtf1\ansi\deff0{\fonttbl{\f0 Courier New;}}{\colortbl;\red0\green0\blue0;}\f0\fs56\cf1\highlight1 {\b Bold} {\field{\*\fldinst HYPERLINK "https://example.test/guide"}{\fldrslt Guide}}}"#;
+                    inline_images::fixture_clipboard(edit,RegisterClipboardFormatW(wide("Rich Text Format").as_ptr()),rtf);
+                    SendMessageW(edit,0xb1,3,6);
+                    SendMessageW(edit,WM_PASTE,0,0);
+                    assert!(ui::window_text(edit,4096).contains("Bold Guide (https://example.test/guide)"));
+                    let style=|cp:usize|{
+                        SendMessageW(edit,0xb1,cp,(cp+1) as _);
+                        let mut fmt=CHARFORMAT2W::default();fmt.Base.cbSize=std::mem::size_of::<CHARFORMAT2W>() as _;
+                        SendMessageW(edit,EM_GETCHARFORMAT,SCF_SELECTION as _,&mut fmt as *mut _ as _);
+                        fmt.Base
+                    };
+                    let pasted=style(4);
+                    assert!(pasted.dwEffects.contains(CFE_AUTOCOLOR|CFE_AUTOBACKCOLOR|CFE_BOLD));
+                    assert_eq!(pasted.yHeight,if opened{150}else{195},"{surface} body size");
+                    assert_eq!(style(1).yHeight,300,"earlier heading keeps its font size");
+                    assert!(style(20).dwEffects.contains(CFE_LINK),"pasted URL detected in {surface}");
+                    assert_ne!(SendMessageW(edit,WM_UNDO,0,0),0);
+                    assert_eq!(ui::window_text(edit,4096),original,"single undo restores {surface} selection");
+                }
                 let marker=if opened{'Ω'}else{'Ψ'};
                 let editor_view=||{
                     let (mut a,mut b)=(0u32,0u32);SendMessageW(edit,0xb0,&mut a as *mut _ as _,&mut b as *mut _ as _);

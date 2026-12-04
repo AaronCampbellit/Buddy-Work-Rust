@@ -532,6 +532,7 @@ fn run()->Result<(),String>{unsafe{
     let mut msg=MSG::default();
     while GetMessageW(&mut msg,null_mut(),0,0)>0{
         chrome::scroll::route_wheel(&mut msg);
+        if chrome::edit_menu::delete_word(&msg){continue;}
         if inline_images::editor_shortcut(&msg)||side_widgets::dialog(&msg){continue}
         if msg.message==WM_KEYDOWN && matches!(msg.wParam as u16,VK_TAB|VK_UP|VK_DOWN|VK_LEFT|VK_RIGHT){chrome::keyboard_navigation(true);}
         if matches!(msg.message,WM_LBUTTONDOWN|WM_RBUTTONDOWN){chrome::keyboard_navigation(false);}

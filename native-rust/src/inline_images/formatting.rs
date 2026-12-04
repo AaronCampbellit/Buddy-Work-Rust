@@ -45,7 +45,7 @@ fn replace(h: HWND, start: usize, end: usize, new: &str) {
     unsafe { SendMessageW(h, EM_REPLACESEL_, 1, wide(new).as_ptr() as _); }
 }
 
-fn grouped(h: HWND, edit: impl FnOnce()) {
+pub(super) fn grouped(h: HWND, edit: impl FnOnce()) {
     let doc=interface(h).ok().and_then(|ole|ole.cast::<ITextDocument>().ok())
         .filter(|doc| unsafe { doc.BeginEditCollection().is_ok() });
     edit();

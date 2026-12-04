@@ -320,6 +320,7 @@ impl Controls{
         let scaled=(dpi as f32/96.0)*(zoom as f32/100.0);
         let font_px=(css_px as f32*scaled).round() as i32;
         let state=(field,text,zoom,font_px);
+        self.input.body_twips.set(css_px*15);
         unsafe {
             if self.hint.ink.replace(Some((text,accent,field)))!=Some((text,accent,field)){self.hint.painted.set(None);InvalidateRect(self.editor,null(),0);}
             let previous=self.style.get();
@@ -705,10 +706,7 @@ unsafe extern "system" fn note_proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM,sub:usize
             let png=RegisterClipboardFormatW(wide("PNG").as_ptr());
             let image=[png,CF_DIB.0 as u32,CF_DIBV5.0 as u32,CF_BITMAP.0 as u32].into_iter().any(|f|f!=0&&IsClipboardFormatAvailable(f)!=0);
             if image{SendMessageW(GetParent(h),WM_COMMAND,PASTE as usize,0);}
-            else if let Some(rtf)=rich_text::clipboard_rtf(h){
-                input.formatted.set(true);
-                rich_text::insert_rtf(h,&rtf,true);
-            }else{SendMessageW(h,EM_PASTESPECIAL,CF_UNICODETEXT.0 as _,0);}
+            else {rich_text::paste_text(h,input);}
             return 0;
         }
         WM_LBUTTONDOWN=>{
@@ -913,6 +911,8 @@ impl Drop for Controls{
 }
 
 #[cfg(test)]
+pub(crate) use tests::fixture_clipboard;
+#[cfg(test)]
 mod tests{
     use super::*;
     use windows::Win32::System::Ole::{OleInitialize,OleUninitialize};
@@ -938,7 +938,7 @@ mod tests{
         SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);bytes
     }
 
-    unsafe fn fixture_clipboard(h:HWND,format:u32,bytes:&[u8]){
+    pub(crate) unsafe fn fixture_clipboard(h:HWND,format:u32,bytes:&[u8]){
         use windows_sys::Win32::System::DataExchange::{OpenClipboard,CloseClipboard,EmptyClipboard,SetClipboardData};
         let mem=GlobalAlloc(GMEM_MOVEABLE,bytes.len());assert!(!mem.is_null());
         let ptr=GlobalLock(mem).cast::<u8>();assert!(!ptr.is_null());
@@ -1024,21 +1024,34 @@ mod tests{
             let edit=Controls::new(parent).unwrap();
             let palette=(0xffffff,0xffffff,0,0xff0000);
             edit.layout("notes",true,(0,0,420,280),100,palette);
-            let sample="<p><strong>Bold</strong> <em>italic</em> <span style='color:#cb2030;font-size:16pt'><u>color</u></span> 😀</p><div><a href='https://example.test/qa'>link</a></div>";
+            let sample="<p><strong>Bold</strong> <em>italic</em> <span style='font-family:Courier New;color:black;background-color:black;font-size:36pt'><u>color</u></span> 😀</p><div><a href='https://example.test/qa'>link</a></div>";
             let expected="Bold italic color 😀\nlink (https://example.test/qa)";
             fixture_clipboard(parent,RegisterClipboardFormatW(wide("HTML Format").as_ptr()),sample.as_bytes());
             SendMessageW(edit.editor,WM_PASTE,0,0);
             assert_eq!(edit.body(),expected);
             let verify=|h:HWND|{
-                let style=|i:usize|{select(h,i,i+1);let mut f=CHARFORMATW::default();f.cbSize=size_of::<CHARFORMATW>()as _;
+                let style=|i:usize|{select(h,i,i+1);let mut f=CHARFORMAT2W::default();f.Base.cbSize=size_of::<CHARFORMAT2W>()as _;
                     SendMessageW(h,EM_GETCHARFORMAT,SCF_SELECTION as _,&mut f as *mut _ as _);f};
-                assert_ne!((style(1).dwEffects&CFE_BOLD).0,0,"bold run");
-                assert_eq!((style(5).dwEffects&CFE_BOLD).0,0,"plain run ends bold");
-                assert_ne!((style(6).dwEffects&CFE_ITALIC).0,0,"italic run");
-                let colored=style(13);assert_ne!((colored.dwEffects&CFE_UNDERLINE).0,0);
-                assert_eq!(colored.crTextColor.0,0x3020cb);assert_eq!(colored.yHeight,320);
+                assert_ne!((style(1).Base.dwEffects&CFE_BOLD).0,0,"bold run");
+                assert_eq!((style(5).Base.dwEffects&CFE_BOLD).0,0,"plain run ends bold");
+                assert_ne!((style(6).Base.dwEffects&CFE_ITALIC).0,0,"italic run");
+                let colored=style(13).Base;assert_ne!((colored.dwEffects&CFE_UNDERLINE).0,0);
+                assert!(colored.dwEffects.contains(CFE_AUTOCOLOR|CFE_AUTOBACKCOLOR));
+                assert_eq!(colored.yHeight,150);
+                assert_eq!(String::from_utf16_lossy(&colored.szFaceName[..8]),"Segoe UI");
             };
             verify(edit.editor);
+            for (background,ink) in [(0x181212,0xf6f1f4),(0xffffff,0x291809)] {
+                edit.note_layout(true,crate::chrome::rect(0,0,420,280),100,(background,background,ink,0xce9500),10);
+                select(edit.editor,0,0);
+                let pixels=capture(edit.editor,420,280);
+                let pos=|cp|{let mut p=windows_sys::Win32::Foundation::POINT::default();
+                    SendMessageW(edit.editor,0xd6,&mut p as *mut _ as _,cp);p};
+                let left=pos(12);let right=pos(17);let color=ink.to_le_bytes();
+                let legible=(left.y..(left.y+16).min(280)).flat_map(|y|(left.x..right.x).map(move |x|(y*420+x) as usize*4))
+                    .filter(|&i|(0..3).all(|ch|pixels[i+ch].abs_diff(color[2-ch])<40)).count();
+                assert!(legible>8,"formerly black-on-black text paints in theme ink {ink:x}");
+            }
             edit.add(20,"qa-image",&missing()).unwrap();
             let (body,images)=edit.contents().unwrap();
             assert_eq!(body,expected);assert_eq!(images[0].offset,20);

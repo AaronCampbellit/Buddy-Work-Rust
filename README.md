@@ -6,7 +6,7 @@ Buddy keeps notes, clipboard history, downloads, timers, and device controls in 
 
 **[Download the Windows x64 portable preview][preview-zip]** · [Preview release notes and checksum][preview-release]
 
-Extract the ZIP and run `Buddy/Buddy.exe`. This build includes scrollable Home notes, checklist and list editing, and image tool names on hover.
+Extract the ZIP and run `Buddy/Buddy.exe`. This build includes theme-aware note pasting, word deletion shortcuts, scrollable Home notes, checklists, and image tool names on hover.
 
 **Beta.58 packages** · [Windows installer][setup] · [Portable ZIP][portable] · [Release notes and checksums][release]
 
@@ -98,6 +98,8 @@ Open a clipboard image in **Image markup**. Hover over a tool or color swatch to
 ## Notes and side widgets
 
 On **Home**, choose a note and scroll inside its body to read it. Use the arrow beside the updated time to open it in **Notes**.
+
+Pasting into **Notes** or the pinned note widget uses Buddy’s font and theme colors while keeping emphasis, lists, and web links. Use **Ctrl+Backspace** to delete the previous word or **Ctrl+Delete** to delete the next word.
 
 In **Notes**, select text and use the toolbar for bold, italic, underline, or strikethrough. Use the bullet, numbered-list, or checklist button on a line or a selection of paragraphs. Choose the same list style again to remove it. **Enter** starts the next item, and **Enter** on an empty item ends the list. Click a checkbox, or press **Ctrl+Enter** on its line, to mark the item done or reopen it.
 
@@ -227,8 +229,8 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[preview-zip]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-4f49e6e/Buddy-Notes-Formatting-x64.zip
-[preview-release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/preview-4f49e6e
+[preview-zip]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-note-paste-and-word-delete/Buddy-Note-Editing-x64.zip
+[preview-release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/preview-note-paste-and-word-delete
 [setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Setup-x64.exe
 [portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
