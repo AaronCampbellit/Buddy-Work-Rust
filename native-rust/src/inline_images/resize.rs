@@ -43,6 +43,7 @@ pub(super) struct Picture {
 #[derive(Default)]
 pub(super) struct EditorInput {
     pub formatted:Cell<bool>,
+    pub pressed_check:Cell<Option<usize>>,
     pub pictures:RefCell<HashMap<u32,Picture>>,
     pub pending:Cell<Option<(u32,ImageSize)>>,
     drag:Cell<Option<Drag>>,

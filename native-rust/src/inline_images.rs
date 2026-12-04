@@ -1,3 +1,4 @@
+pub(crate) mod formatting;
 mod rich_text;
 mod resize;
 pub(crate) use resize::ImageSize;
@@ -445,10 +446,15 @@ impl Controls{
         use windows_sys::Win32::UI::Controls::EM_SETREADONLY;
         let key=NoteDocument::new(ui,row,self.editor);
         if self.document.borrow().as_ref()==Some(&key){return Ok(())}
+        let mut scroll=windows_sys::Win32::Foundation::POINT::default();
+        if self.document.borrow().as_ref().is_some_and(|old|old.id==key.id) {
+            unsafe{SendMessageW(self.editor,EM_GETSCROLLPOS,0,&mut scroll as *mut _ as _);}
+        }
         unsafe{SendMessageW(self.editor,EM_SETREADONLY,0,0);}
         let result=self.load_row(ui,row);
         unsafe{SendMessageW(self.editor,EM_SETREADONLY,1,0);}
         result?;
+        unsafe{SendMessageW(self.editor,EM_SETSCROLLPOS,0,&scroll as *const _ as _);}
         self.document.replace(Some(key));
         Ok(())
     }
@@ -674,9 +680,14 @@ pub(crate) unsafe fn editor_shortcut(msg: &MSG) -> bool {
         SendMessageW(msg.hwnd, WM_PASTE, 0, 0);
         return true;
     }
+    // RichEdit may process Return on keydown before a WM_CHAR reaches its
+    // subclass. Consume list Return here so it performs exactly one edit.
+    if msg.wParam == 13 && !ctrl && GetKeyState(VK_SHIFT as i32)>=0 {
+        return formatting::enter(msg.hwnd);
+    }
     if msg.wParam == 13 && ctrl {
         let (a,b) = selection(msg.hwnd);
-        return follow_link(msg.hwnd, CHARRANGE { cpMin:a as i32, cpMax:b as i32 });
+        return follow_link(msg.hwnd, CHARRANGE { cpMin:a as i32, cpMax:b as i32 }) || formatting::toggle_check(msg.hwnd,a);
     }
     false
 }
@@ -687,6 +698,8 @@ unsafe extern "system" fn note_proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM,sub:usize
     let home=GetDlgCtrlID(h)==HOME_BODY as i32;
     match msg{
         WM_NCDESTROY=>{RemoveWindowSubclass(h,Some(note_proc),sub);}
+        WM_CHAR if !home && wp==13 && GetKeyState(VK_SHIFT as i32)>=0 && formatting::enter(h)=>return 0,
+        WM_CHAR if !home && wp==10 && GetKeyState(VK_CONTROL as i32)<0 && formatting::toggle_check(h,selection(h).0)=>return 0,
         WM_PASTE if home=>return 0,
         WM_PASTE=>{
             let png=RegisterClipboardFormatW(wide("PNG").as_ptr());
@@ -699,6 +712,13 @@ unsafe extern "system" fn note_proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM,sub:usize
             return 0;
         }
         WM_LBUTTONDOWN=>{
+            input.pressed_check.set(None);
+            if !home {
+                if let Some(cp)=formatting::checkbox_at(h,lp) {
+                    SetFocus(h);select(h,cp+2,cp+2);
+                    input.pressed_check.set(Some(cp));return 0;
+                }
+            }
             RemovePropW(h,wide("BuddyPressedImage").as_ptr());
             if let Some((cp,close))=image_hit(h,lp,input){
                 SetFocus(h);select(h,cp,cp+1);
@@ -707,6 +727,10 @@ unsafe extern "system" fn note_proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM,sub:usize
             }
         }
         WM_LBUTTONUP=>{
+            if let Some(cp)=input.pressed_check.take() {
+                if formatting::checkbox_at(h,lp)==Some(cp) {formatting::toggle_check(h,cp);}
+                return 0;
+            }
             let pressed=RemovePropW(h,wide("BuddyPressedImage").as_ptr()) as usize;
             if pressed!=0{
                 if let Some((cp,close))=image_hit(h,lp,input){
@@ -857,7 +881,8 @@ unsafe extern "system" fn hint_proc(h:HWND,msg:u32,wp:usize,lp:isize,sub:usize,d
         let dc=if msg==WM_PAINT {GetDC(h)} else {wp as HDC};
         if !dc.is_null() && !hint.font.get().is_null() {
             let mut r=RECT::default();SendMessageW(h,0xb2,0,&mut r as *mut _ as _); // EM_GETRECT
-            crate::chrome::text(dc,r,"Write down an idea, task, or reminder…",hint.font.get(),hint.color.get(),DT_LEFT|DT_TOP|DT_SINGLELINE);
+            let cue=if GetDlgCtrlID(h)==HOME_BODY as i32 {"Empty note"} else {"Write down an idea, task, or reminder…"};
+            crate::chrome::text(dc,r,cue,hint.font.get(),hint.color.get(),DT_LEFT|DT_TOP|DT_SINGLELINE);
         }
         if msg==WM_PAINT && !dc.is_null(){ReleaseDC(h,dc);}
     }

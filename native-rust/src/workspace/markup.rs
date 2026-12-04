@@ -658,6 +658,35 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
             });
             e.borrow_mut().refresh_matte();
             unsafe{window(&e,|h|{
+                use windows_sys::Win32::UI::Controls::{TTM_GETTOOLINFOW,TTF_IDISHWND,TTF_SUBCLASS,TTTOOLINFOW};
+                let tips=GetPropW(h,windows_sys::w!("BuddyControlTooltips"));
+                assert!(!tips.is_null());
+                let mut button=GetTopWindow(h);
+                let mut count=0;
+                while !button.is_null(){
+                    if !matches!(GetDlgCtrlID(button),405|450){
+                        let mut buf=[0u16;128];
+                        let mut info=TTTOOLINFOW{cbSize:std::mem::size_of::<TTTOOLINFOW>() as _,
+                            hwnd:h,uId:button as usize,uFlags:TTF_IDISHWND,lpszText:buf.as_mut_ptr(),..Default::default()};
+                        assert_ne!(SendMessageW(tips,TTM_GETTOOLINFOW,0,&mut info as *mut _ as _),0);
+                        assert_ne!(info.uFlags&TTF_SUBCLASS,0,"control relays hover to the tooltip");
+                        let name=String::from_utf16_lossy(&buf[..buf.iter().position(|&n|n==0).unwrap()]);
+                        assert_eq!(name,crate::ui::window_text(button,128));
+                        assert!(!name.is_empty()); count+=1;
+                    }
+                    button=GetWindow(button,GW_HWNDNEXT);
+                }
+                assert!(count>=38);
+                // Disabled Undo routes mouse messages to the parent window.
+                let mut undo=RECT::default();GetWindowRect(GetDlgItem(h,11),&mut undo);
+                let mut center=POINT{x:(undo.left+undo.right)/2,y:(undo.top+undo.bottom)/2};
+                ScreenToClient(h,&mut center);
+                use windows_sys::Win32::UI::Controls::{TTHITTESTINFOW,TTM_HITTESTW};
+                let mut hit=TTHITTESTINFOW{hwnd:h,pt:center,..Default::default()};
+                hit.ti.cbSize=std::mem::size_of::<TTTOOLINFOW>() as _;
+                assert_ne!(SendMessageW(tips,TTM_HITTESTW,0,&mut hit as *mut _ as _),0);
+                assert_eq!(hit.ti.uId,11);
+
                 SendMessageW(h,WM_COMMAND,103,0);
                 assert!(e.borrow().tool==Tool::Rectangle);
                 let(l,t,w,ht)=e.borrow().layout(h);
@@ -690,7 +719,24 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
                     assert!(e.borrow().doc.marks.is_empty());
                     SendMessageW(h,WM_COMMAND,12,0);
                     assert_eq!(e.borrow().doc.marks.len(),1);
-                    println!("Real editor saved encrypted rectangle, undo and redo.");
+                    let points=e.borrow().doc.marks[0].points.clone();
+                    SendMessageW(h,WM_COMMAND,100,0);
+                    SendMessageW(h,WM_LBUTTONDOWN,0,loc(4));
+                    SendMessageW(h,WM_MOUSEMOVE,0,loc(5));
+                    SendMessageW(h,WM_LBUTTONUP,0,loc(5));
+                    assert_ne!(e.borrow().doc.marks[0].points,points,"Select and move changes the saved coordinates");
+                    SendMessageW(h,WM_COMMAND,13,0);assert!(e.borrow().doc.marks.is_empty());
+                    SendMessageW(h,WM_COMMAND,11,0);SendMessageW(h,WM_COMMAND,11,0);
+                    assert_eq!(e.borrow().doc.marks[0].points,points);
+                    for id in [300,301,300,302] {SendMessageW(h,WM_COMMAND,id,0);}
+                    assert_eq!(e.borrow().zoom,1.);
+                    for id in [201,421,422,101] {SendMessageW(h,WM_COMMAND,id,0);}
+                    SendMessageW(h,WM_LBUTTONDOWN,0,loc(3));SendMessageW(h,WM_MOUSEMOVE,0,loc(5));
+                    SendMessageW(h,WM_LBUTTONUP,0,loc(5));
+                    let stroke=e.borrow().doc.marks.last().unwrap().clone();
+                    assert_eq!((stroke.ink,stroke.width,stroke.opacity),(controls::COLORS[1],5,95));
+                    SendMessageW(h,WM_COMMAND,11,0);
+                    println!("Verified encrypted markup, select and move, delete, undo, redo, zoom, palette, thickness and opacity.");
                 }else{
                     let mut title=[0u16;512];
                     let n=GetWindowTextW(h,title.as_mut_ptr(),title.len() as i32);

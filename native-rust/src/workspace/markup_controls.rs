@@ -5,6 +5,7 @@ use crate::chrome::{self,fill,inset,mix,panel,text};
 use windows_sys::Win32::UI::{Controls::{EM_SETLIMITTEXT,DRAWITEMSTRUCT,ODS_DISABLED,ODS_FOCUS,ODS_NOFOCUSRECT,ODS_SELECTED},
     Input::KeyboardAndMouse::{EnableWindow,SetFocus}};
 pub(super) const COLORS:[[u8;3];6]=[[53,57,229],[245,141,37],[0,214,255],[111,199,48],[255;3],[17;3]];
+const COLOR_NAMES: [&str;6] = ["Red","Blue","Yellow","Green","White","Black"];
 const LEFT:u32=DT_SINGLELINE|DT_VCENTER|DT_LEFT;
 const CENTER:u32=DT_SINGLELINE|DT_VCENTER|DT_CENTER;
 
@@ -74,9 +75,12 @@ fn create_child(h:HWND,e:&Editor,class:&str,name:&str,id:usize,flags:u32)->HWND{
 pub(super) unsafe fn create(h:HWND,e:&mut Editor){
     chrome::scroll::set_palette(e.chrome.overlay.colors.0);
     chrome::menu::set_colors(e.chrome.overlay.colors);
-    for(i,(_,name))in TOOLS.iter().enumerate(){create_child(h,e,"BUTTON",name,100+i,BS_OWNERDRAW as u32);}
-    for(i,name)in["Red","Blue","Yellow","Green","White","Black"].into_iter().enumerate(){create_child(h,e,"BUTTON",name,200+i,BS_OWNERDRAW as u32);}
-    for &(id,name)in EXTRA{create_child(h,e,"BUTTON",name,id,BS_OWNERDRAW as u32);}
+    let tools = TOOLS.iter().enumerate().map(|(i, &(_, name))| (100+i, name));
+    let palette = COLOR_NAMES.into_iter().enumerate()
+        .map(|(i, name)| (200+i, name));
+    chrome::install_tips(h, tools.chain(palette).chain(EXTRA.iter().copied()).map(|(id,name)| {
+        (create_child(h,e,"BUTTON",name,id,BS_OWNERDRAW as u32), name)
+    }));
     create_child(h,e,"LISTBOX","Tool history",405,WS_VSCROLL|(LBS_NOTIFY|LBS_NOINTEGRALHEIGHT)as u32);
     e.edit=create_child(h,e,"EDIT","",450,(ES_MULTILINE|ES_WANTRETURN|ES_AUTOVSCROLL)as u32);SendMessageW(e.edit,EM_SETLIMITTEXT,2000,0);SendMessageW(e.edit,0x1501,1,platform::wide("Type here…").as_ptr()as _);
 }
@@ -109,7 +113,11 @@ pub(super) unsafe fn layout(h:HWND,e:&mut Editor){
         if !keep.contains(&id){ShowWindow(GetDlgItem(h,id as _),SW_HIDE);}
     }
     for(id,enabled)in[(11,!e.undo.is_empty()),(12,!e.redo.is_empty()),(13,e.selected.is_some()),(406,e.selected.is_some()),(14,e.doc.crop.is_some()),(8,e.words.is_some()),
-        (7,e.pending.is_none()),(420,e.width>1),(421,e.width<24),(422,e.chrome.opacity>10),(423,e.chrome.opacity<100),(301,e.zoom>0.25),(300,e.zoom<3.)]{EnableWindow(GetDlgItem(h,id),enabled as _);}
+        (7,e.pending.is_none()),(420,e.width>1),(421,e.width<24),(422,e.chrome.opacity>10),(423,e.chrome.opacity<100),(301,e.zoom>0.25),(300,e.zoom<3.)]{
+        let button=GetDlgItem(h,id);
+        EnableWindow(button,enabled as _);
+        chrome::disabled_tip(h,button,!enabled);
+    }
     if e.chrome.history && e.chrome.history_revision!=e.revision{
         let list=GetDlgItem(h,405);SendMessageW(list,WM_SETREDRAW,0,0);SendMessageW(list,LB_RESETCONTENT,0,0);
         for(i,mark)in e.doc.marks.iter().enumerate().rev(){let tool=if mark.tool==Tool::Redact{"Pixelate"}else{TOOLS.iter().find(|(t,_)|*t==mark.tool).map_or("Annotation",|p|p.1)};
@@ -227,6 +235,7 @@ pub(super) unsafe fn command(h:HWND,e:&mut Editor,id:usize)->Result<(),String>{
         424=>{let items=[10,12,14,16,18,20,24,28,32,36,48,60,72,96].map(|v|(500+v,format!("{v} px")));if let Some(n)=menu(h,e.chrome.overlay.colors,424,&items){e.chrome.font_size=(n-500)as i32;}}
         425=>{
             let mut items=TOOLS.iter().enumerate().map(|(i,(_,s))|(100+i,s.to_string())).collect::<Vec<_>>();
+            items.extend(COLOR_NAMES.iter().enumerate().map(|(i,name)|(200+i,name.to_string())));
             items.extend([(420,"Thinner line".into()),(421,"Thicker line".into()),(422,"Decrease opacity".into()),(423,"Increase opacity".into()),(424,"Font size".into()),(3,"Show original / edits".into()),(4,"Save original PNG".into()),
                 (303,"Pan left".into()),(304,"Pan right".into()),(305,"Pan up".into()),(306,"Pan down".into())]);
             if let Some(action)=menu(h,e.chrome.overlay.colors,425,&items){super::command(h,e,action)?;}

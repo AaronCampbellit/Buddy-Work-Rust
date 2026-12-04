@@ -8,6 +8,8 @@ use windows_sys::Win32::{
 use crate::ui::wide;
 mod text;
 mod picture;
+mod tips;
+pub(crate) use tips::{disabled_tip, install_tips};
 pub(crate) use picture::Picture;
 pub(crate) use text::clear_label_cache;
 pub(crate) mod menu;

@@ -81,7 +81,7 @@ Filter the shelf to **Files** to see linked originals and saved copies. **Downlo
 
 ## Image markup, OCR and Rewrite
 
-Open a clipboard image in **Image markup**. Use the editor to crop, annotate, or export it. Here a blue rectangle marks the meeting details on a trail sign.
+Open a clipboard image in **Image markup**. Hover over a tool or color swatch to see its name. Use the editor to crop, annotate, or export the image. Here a blue rectangle marks the meeting details on a trail sign.
 
 <p>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/markup-library.png"><img src="docs/screenshots/markup-library.png" width="390" alt="Image markup with the clipboard image selected and controls to choose an image, open the editor or save a PNG"></a>
@@ -96,6 +96,10 @@ Open a clipboard image in **Image markup**. Use the editor to crop, annotate, or
 </p>
 
 ## Notes and side widgets
+
+On **Home**, choose a note and scroll inside its body to read it. Use the arrow beside the updated time to open it in **Notes**.
+
+In **Notes**, select text and use the toolbar for bold, italic, underline, or strikethrough. Use the bullet, numbered-list, or checklist button on a line or a selection of paragraphs. Choose the same list style again to remove it. **Enter** starts the next item, and **Enter** on an empty item ends the list. Click a checkbox, or press **Ctrl+Enter** on its line, to mark the item done or reopen it.
 
 **Widgets** holds the Pomodoro timer, stopwatch, laps, and side-widget pickers. Drag a widget’s bottom edge to adjust its height, or focus its resize handle and press the up or down arrow. Buddy remembers a separate height for each widget.
 

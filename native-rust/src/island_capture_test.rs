@@ -1416,3 +1416,89 @@ fn each_widget_remembers_its_own_height(){
         }
     });
 }
+
+#[test]
+#[ignore="real Home wheel routing and Notes toolbar on a private Windows desktop"]
+fn scroll_home_and_edit_note_lists() {
+    use windows::Win32::UI::Controls::RichEdit::*;
+    let fixtures=env::temp_dir().join(format!("Buddy-note-tools-{}-{}",std::process::id(),core::now()));
+    seed_profiles(&fixtures);
+    workspace::with_private_test_desktop(||unsafe {
+        let h=create_app(&fixtures.join("fixture-image"),true,&[]);
+        let body=(1..=75).map(|i|format!("Paragraph {i}")).collect::<Vec<_>>().join("\n");
+        with_ui(|u|{
+            let mut plain=u.records["notes"][0][..7].to_vec();
+            plain[0]="plain".into();plain[2]=body.clone();
+            u.records.get_mut("notes").unwrap().push(plain);
+            u.select_home_note(Some("plain".into()));
+        });
+        let preview=GetDlgItem(h,inline_images::HOME_BODY as i32);
+        ShowWindow(h,SW_SHOW);
+        assert_ne!(GetWindowLongW(preview,GWL_STYLE) as u32&WS_VISIBLE,0,"Home preview {preview:p}, page and selection {:?}",read_ui(|u|(u.page,u.expanded,core::setting(u,"homeNote","").to_string())));
+        let scroll=||SendMessageW(preview,windows_sys::Win32::UI::Controls::EM_GETFIRSTVISIBLELINE,0,0);
+        let mut pt=POINT{x:15,y:15};ClientToScreen(preview,&mut pt);
+        let mut wheel=MSG{hwnd:h,message:WM_MOUSEWHEEL,wParam:(-120i16 as u16 as usize)<<16,
+            lParam:(pt.x as isize&65535)|((pt.y as isize)<<16),..Default::default()};
+        chrome::scroll::route_wheel(&mut wheel);
+        assert_eq!(wheel.hwnd,preview,"pointer over plain Home note routes wheel to its viewer");
+        DispatchMessageW(&wheel);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(2);
+        while scroll()==0 && std::time::Instant::now()<deadline {
+            let mut msg=MSG::default();
+            while PeekMessageW(&mut msg,preview,0,0,PM_REMOVE)!=0 {TranslateMessage(&msg);DispatchMessageW(&msg);}
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let offset=scroll();assert!(offset>0);
+        with_ui(|u|u.layout());assert_eq!(offset,scroll());
+        with_ui(|u|{u.select_home_note(Some("example".into()));});
+        assert_eq!(scroll(),0,"start at the top of a different note");
+        with_ui(|u|{u.active_note=Some("example".into());u.navigate("notes");});
+        let edit=GetDlgItem(h,inline_images::NOTE_EDITOR as i32);
+        let click=|i:i32|{let button=GetDlgItem(h,2810+i);assert_ne!(GetWindowLongW(button,GWL_STYLE) as u32&WS_VISIBLE,0);SendMessageW(button,BM_CLICK,0,0);};
+        let contents=||read_ui(|u|u.images.contents().unwrap()).unwrap();
+        let (original,images)=contents();assert_eq!(images.len(),1);
+        SendMessageW(edit,0xb1,0,-1);
+        for (i,effect) in [CFE_BOLD,CFE_ITALIC,CFE_UNDERLINE,CFE_STRIKEOUT].into_iter().enumerate() {
+            click(i as i32);
+            let mut fmt=CHARFORMATW{cbSize:std::mem::size_of::<CHARFORMATW>() as _,..Default::default()};
+            SendMessageW(edit,EM_GETCHARFORMAT,SCF_SELECTION as _,&mut fmt as *mut _ as _);
+            assert_ne!(fmt.dwEffects.0 & effect.0,0);
+        }
+        click(4);
+        let (bulleted,after)=contents();assert_eq!(bulleted,format!("• {original}"));
+        assert_eq!(after[0].id,images[0].id);assert_eq!(after[0].offset,images[0].offset+2);
+        with_ui(|u|core::save_note(u).unwrap());
+        assert!(read_ui(|u|inline_images::saved_format(&u.records,"example").is_some()).unwrap());
+        with_ui(|u|{u.active_note=Some("plain".into());u.navigate("notes");});
+        SetWindowTextW(edit,wide("First\rSecond").as_ptr());
+        SendMessageW(edit,0xb1,0,-1);click(5);
+        assert_eq!(contents().0,"1. First\n2. Second");
+        let enter=MSG{hwnd:edit,message:WM_KEYDOWN,wParam:13,..Default::default()};
+        SendMessageW(edit,0xb1,8,8);
+        assert!(inline_images::editor_shortcut(&enter));
+        assert_eq!(contents().0,"1. First\n2. \n3. Second");
+        SendMessageW(edit,WM_UNDO,0,0);assert_eq!(contents().0,"1. First\n2. Second");
+        SendMessageW(edit,0xb1,0,-1);click(6);
+        assert_eq!(contents().0,"☐ First\n☐ Second");
+        let mut left=POINT::default();let mut right=POINT::default();
+        SendMessageW(edit,0xd6,&mut left as *mut _ as _,0);
+        SendMessageW(edit,0xd6,&mut right as *mut _ as _,1);
+        let point=((left.x+right.x) as isize/2 & 65535)|(((left.y+3) as isize)<<16);
+        SendMessageW(edit,WM_LBUTTONDOWN,1,point);SendMessageW(edit,WM_LBUTTONUP,0,point);
+        assert_eq!(contents().0,"☑ First\n☐ Second");
+        let mut keys=[0u8;256];assert_ne!(GetKeyboardState(keys.as_mut_ptr()),0);
+        let mut ctrl=keys;ctrl[VK_CONTROL as usize]|=0x80;SetKeyboardState(ctrl.as_ptr());
+        let toggled=inline_images::editor_shortcut(&enter);
+        SetKeyboardState(keys.as_ptr());assert!(toggled);
+        assert_eq!(contents().0,"☐ First\n☐ Second");
+        SendMessageW(edit,WM_LBUTTONDOWN,1,point);SendMessageW(edit,WM_LBUTTONUP,0,point);
+        let end=contents().0.encode_utf16().count();
+        SendMessageW(edit,0xb1,end,end as _);
+        assert!(inline_images::editor_shortcut(&MSG{hwnd:edit,message:WM_KEYDOWN,wParam:13,..Default::default()}));assert_eq!(contents().0,"☑ First\n☐ Second\n☐ ");
+        assert!(inline_images::editor_shortcut(&MSG{hwnd:edit,message:WM_KEYDOWN,wParam:13,..Default::default()}));assert_eq!(contents().0,"☑ First\n☐ Second\n");
+        with_ui(|u|{core::save_note(u).unwrap();u.navigate("home");u.select_home_note(Some("plain".into()));});
+        assert_eq!(read_ui(|u|u.home_note_view().unwrap().body()).unwrap(),"☑ First\n☐ Second\n");
+        close_app(h);
+    });
+    fs::remove_dir_all(fixtures).unwrap();
+}

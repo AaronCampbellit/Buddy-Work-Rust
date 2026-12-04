@@ -27,23 +27,8 @@ pub(super) fn fonts(scale:f32)->Vec<HFONT>{
 }
 
 pub(super) fn install_header_tips(owner:Handle, header:&[Handle], collapse:Handle) {
-    use windows_sys::Win32::UI::Controls::*;
-    use std::{mem::size_of,ptr::{null,null_mut}};
-    unsafe {
-        let init=INITCOMMONCONTROLSEX{dwSize:size_of::<INITCOMMONCONTROLSEX>() as _,dwICC:ICC_BAR_CLASSES};
-        InitCommonControlsEx(&init);
-        let tips=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,TOOLTIPS_CLASSW,null(),
-            WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,0,0,0,0,owner,null_mut(),null_mut(),null());
-        if tips.is_null(){return}
-        chrome::scroll::register_themed_window(tips);
-        let names=[windows_sys::w!("Recent notifications"),windows_sys::w!("Widgets"),windows_sys::w!("Devices"),
-            windows_sys::w!("Settings"),windows_sys::w!("Collapse island")];
-        for (button,name) in header.iter().copied().chain([collapse]).zip(names) {
-            let tool=TTTOOLINFOW{cbSize:size_of::<TTTOOLINFOW>() as _,uFlags:TTF_IDISHWND|TTF_SUBCLASS|TTF_TRANSPARENT,
-                hwnd:owner,uId:button as usize,lpszText:name.cast_mut(),..Default::default()};
-            SendMessageW(tips,TTM_ADDTOOLW,0,&tool as *const _ as _);
-        }
-    }
+    let names = ["Recent notifications", "Widgets", "Devices", "Settings", "Collapse island"];
+    chrome::install_tips(owner, header.iter().copied().chain([collapse]).zip(names));
 }
 
 impl Ui {
@@ -83,11 +68,23 @@ impl Ui {
     fn home_record(&self)->Option<&Vec<String>>{
         let id=self.home_note.as_ref()?;self.records.get("notes")?.iter().find(|r|r.len()>=7&&r.first()==Some(id))
     }
+    pub(crate) fn select_home_note(&mut self,next:Option<String>) {
+        let previous=self.home_note.clone();
+        core::set(self,"homeNote",next.as_deref().unwrap_or(""));
+        match self.save() {
+            Ok(()) => self.home_note=next,
+            Err(error) => {
+                core::set(self,"homeNote",previous.as_deref().unwrap_or(""));
+                self.error(&error);
+            }
+        }
+        self.layout();
+    }
     pub(crate) fn home_note_view(&self)->Option<&inline_images::Controls>{
         self.home_images.get()?.as_ref().ok()
     }
     fn layout_home_note(&self,note:Option<&Vec<String>>,bounds:RECT)->bool{
-        let Some(row)=note.filter(|r|r.len()>7)else{
+        let Some(row)=note else{
             if let Some(view)=self.home_note_view(){show(view.editor,false);}
             return false
         };
@@ -184,8 +181,7 @@ impl Ui {
                 choices.extend(notes.iter().map(|r|if r[1].is_empty(){"Untitled note".to_owned()}else{r[1].clone()}));
                 if let Some(i)=self.choose(self.home_pick,&choices){
                     let next=i.checked_sub(1).and_then(|i|notes.get(i)).map(|r|r[0].clone());
-                    let old=self.home_note.clone();core::set(self,"homeNote",next.as_deref().unwrap_or(""));
-                    match self.save(){Ok(())=>self.home_note=next,Err(e)=>{core::set(self,"homeNote",old.as_deref().unwrap_or(""));self.error(&e);}}self.layout();
+                    self.select_home_note(next);
                 }
             }
             ACTION if self.page=="home"=>{
@@ -382,7 +378,7 @@ impl Ui {
                 focus_order.extend(self.header.iter().copied());
                 focus_order.extend(navigation.iter().map(|&(h,_)|h).filter(|&h|h!=self.collapse));
                 match self.page {
-                    "home"=>{focus_order.extend([self.home_pick,self.buttons[0]]);if let Some(view)=self.home_note_view(){focus_order.push(view.editor);}focus_order.extend(self.home_media_tabs());}
+                    "home"=>{focus_order.push(self.home_pick);if let Some(view)=self.home_note_view(){focus_order.push(view.editor);}focus_order.push(self.buttons[0]);focus_order.extend(self.home_media_tabs());}
                     "media"=>focus_order.extend(self.home_media_tabs()),
                     "notes"=>{focus_order.extend(self.note_tab_stops());}
                     page if editor_views::handles(page)=>focus_order.extend(self.editor_tab_stops()),

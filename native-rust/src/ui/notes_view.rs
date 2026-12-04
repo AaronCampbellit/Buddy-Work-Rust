@@ -20,6 +20,8 @@ const ROW_DELETE: u16 = 2804;
 const AUTOSAVE: u16 = 2805;
 const LIST_MENU: u16 = 2806;
 const WIDGET: u16 = 2807;
+const FORMAT_FIRST: u16 = 2810;
+use inline_images::formatting::TOOLS;
 const ROW_HEIGHT: i32 = 61;
 const LEFT: u32 = DT_VCENTER | DT_SINGLELINE | DT_LEFT;
 const RIGHT: u32 = DT_VCENTER | DT_SINGLELINE | DT_RIGHT;
@@ -52,6 +54,7 @@ pub(crate) fn note_date(stamp: &str) -> String {
 }
 
 pub(super) struct NoteControls {
+    tools: [Handle; TOOLS.len()],
     widget: Handle,
     close: Handle,
     schedule: Handle,
@@ -124,7 +127,7 @@ impl Ui {
         let reminder_width = p(if compact { 145 } else { 168 }).min(reminder_end-detail.left);
         let reminder = rect(reminder_end-reminder_width,reminder_top,reminder_width,p(25));
         let title = RECT { right: if stacked { close.left } else { reminder.left }-p(6), bottom:close.bottom, ..detail };
-        let body = RECT { top:reminder.bottom+p(4), bottom:area.bottom-p(33), ..detail };
+        let body = RECT { top:reminder.bottom+p(31), bottom:area.bottom-p(33), ..detail };
         let more = rect(detail.left,area.bottom-p(29),p(27),p(25));
         let widget=rect(more.right+p(5),more.top,p(108).min((detail.right-more.right-p(5)).max(0)),p(25));
         let updated = RECT { left:widget.right+p(7), right:detail.right, ..more };
@@ -170,7 +173,7 @@ impl Ui {
     pub(super) fn layout_notes(&self, visible: bool, island: RECT) {
         if !visible {
             if let Some(c) = self.note_controls.get() {
-                for h in [c.close, c.schedule, c.dismiss, c.widget] { show(h, false); }
+                for h in c.tools.into_iter().chain([c.close, c.schedule, c.dismiss, c.widget]) { show(h, false); }
                 unsafe {
                     if !RemovePropW(self.note_list, wide("BuddyNoteList").as_ptr()).is_null() {
                         SendMessageW(self.input_box, WM_SETFONT, self.fonts[0] as _, 0);
@@ -194,7 +197,9 @@ impl Ui {
                 SetWindowSubclass(self.images.editor, Some(note_edit_proc), 0xB062, 0);
                 SetWindowSubclass(self.search_box, Some(note_edit_proc), 0xB062, 0);
             }
-            NoteControls { widget:button("Show as widget", WIDGET), close: button("Close note editor", CLOSE), schedule: button("Reminder date and time", SCHEDULE), dismiss: button("Remove reminder", DISMISS) }
+            let tools = std::array::from_fn(|i| button(TOOLS[i].1, FORMAT_FIRST+i as u16));
+            chrome::install_tips(self.hwnd.0, tools.into_iter().zip(TOOLS.map(|(_,name,_)|name)));
+            NoteControls { tools, widget:button("Show as widget", WIDGET), close: button("Close note editor", CLOSE), schedule: button("Reminder date and time", SCHEDULE), dismiss: button("Remove reminder", DISMISS) }
         });
         let g = self.note_geometry(island);
         let p = |n: i32| (n as f32 * self.scale()).round() as i32;
@@ -213,6 +218,10 @@ impl Ui {
         move_to(self.list, g.list, !self.note_ids.is_empty());
         move_to(self.input_box, self.note_title_bounds(g.title), edit);
         for h in self.buttons.iter().skip(1) { show(*h, false); }
+        let step = p(30).min((g.detail.right-g.detail.left)/TOOLS.len() as i32);
+        for (i,button) in c.tools.iter().enumerate() {
+            move_to(*button, rect(g.detail.left+i as i32*step,g.reminder.bottom+p(3),step-p(2),p(24)),edit);
+        }
         move_to(c.close, g.close, edit);
         let name=if self.editing_widget_note(){"Hide widget"}else{"Show as widget"};
         if window_text(c.widget,64)!=name{label(c.widget,name);}
@@ -226,7 +235,7 @@ impl Ui {
 
     pub(super) fn note_tab_stops(&self) -> Vec<Handle> {
         let mut items = vec![self.search_box, self.buttons[0], self.list, self.input_box];
-        if let Some(c) = self.note_controls.get() { items.extend([c.schedule, c.dismiss, c.close, self.images.editor, c.widget]); }
+        if let Some(c) = self.note_controls.get() { items.extend([c.schedule, c.dismiss, c.close]); items.extend(c.tools); items.extend([self.images.editor, c.widget]); }
         items.push(self.more_go);
         items
     }
@@ -311,6 +320,16 @@ impl Ui {
             }
             return true;
         }
+        if di.CtlType == ODT_BUTTON {
+            if let Some((_,_,glyph))=id.checked_sub(FORMAT_FIRST).and_then(|i|TOOLS.get(i as usize)) {
+                let hot = chrome::hovered(di.hwndItem) || di.itemState & ODS_SELECTED != 0;
+                let face = if hot { mix(bg,ink,32) } else { control(self.appearance) };
+                fill(dc,r,bg);
+                panel(dc,r,p(4),face,if focus { accent } else { edge });
+                text(dc,r,glyph,self.fonts[1],ink,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                return true;
+            }
+        }
         if di.CtlType != ODT_BUTTON || !matches!(id, CLOSE|SCHEDULE|DISMISS|MORE_GO|WIDGET) {return false;}
         let hot = chrome::hovered(di.hwndItem) || di.itemState & ODS_SELECTED != 0;
         let face = if hot {mix(bg,ink,23)} else if id == SCHEDULE {control(self.appearance)} else {bg};
@@ -351,6 +370,15 @@ impl Ui {
             self.dirty_note=true;
             unsafe { SetTimer(self.input_box, AUTOSAVE as usize, 350, None); }
             return true;
+        }
+        if code==BN_CLICKED as u16 && self.active_note.is_some() {
+            if let Some(&(tool,_,_))=id.checked_sub(FORMAT_FIRST).and_then(|i|TOOLS.get(i as usize)) {
+                crate::shell::focus(self.images.editor);
+                self.images.apply_format(tool);
+                self.dirty_note=true;
+                unsafe { SetTimer(self.input_box,AUTOSAVE as usize,350,None); }
+                return true;
+            }
         }
         match id {
             AUTOSAVE => {
