@@ -4,9 +4,9 @@
 
 Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. To open any of its 17 pages, right-click the island header or tray icon and choose **Workspaces**.
 
-**[Download the Windows x64 portable preview][preview-zip]** · [Preview release notes and checksum][preview-release]
+**[Download the Windows x64 installer (.exe)][preview-setup]** · [Portable ZIP][preview-zip] · [Preview release notes and checksums][preview-release]
 
-Extract the ZIP and run `Buddy/Buddy.exe`. This build includes theme-aware note pasting, word deletion shortcuts, scrollable Home notes, checklists, and image tool names on hover.
+Quit Buddy from the tray if it’s running, then run `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`. This build includes theme-aware note pasting, word deletion shortcuts, scrollable Home notes, checklists, and image tool names on hover.
 
 **Beta.58 packages** · [Windows installer][setup] · [Portable ZIP][portable] · [Release notes and checksums][release]
 
@@ -229,6 +229,7 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
+[preview-setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-note-paste-and-word-delete/Buddy-Setup-x64.exe
 [preview-zip]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-note-paste-and-word-delete/Buddy-Note-Editing-x64.zip
 [preview-release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/preview-note-paste-and-word-delete
 [setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Setup-x64.exe
