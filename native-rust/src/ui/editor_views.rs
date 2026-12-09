@@ -27,7 +27,7 @@ const LEFT:u32=DT_LEFT|DT_VCENTER|DT_SINGLELINE;
 pub(super) fn handles(page:&str)->bool{matches!(page,"rewrite"|"ocr"|"markup")}
 
 pub(super) struct EditorViews{
-    controls:Vec<Handle>, page:Cell<&'static str>, preset:Cell<usize>, fixed:Cell<bool>, syncing:Cell<bool>,
+    controls:Vec<Handle>, page:Cell<&'static str>, preset:Cell<usize>, syncing:Cell<bool>,
 }
 impl EditorViews{
     fn new(ui:&Ui)->Self{
@@ -41,7 +41,7 @@ impl EditorViews{
             if matches!(id,SOURCE|RESULT){editor_navigation::attach(h);}
             controls.push(h);show(h,false);
         }
-        let pane=Self{controls,page:Cell::new(""),preset:Cell::new(PRESETS.iter().position(|s|*s==core::setting(ui,"rewrite-preset","clearer")).unwrap_or(0)),fixed:Cell::new(false),syncing:Cell::new(false)};
+        let pane=Self{controls,page:Cell::new(""),preset:Cell::new(PRESETS.iter().position(|s|*s==core::setting(ui,"rewrite-preset","clearer")).unwrap_or(0)),syncing:Cell::new(false)};
         label(pane.h(PRESET),core::setting(ui,"rewrite-instruction",""));
         unsafe{
             SendMessageW(pane.h(RESULT),0x00cf,1,0);
@@ -66,7 +66,8 @@ impl Ui{
         if self.page!="rewrite"{return}
         let pane=self.editor_views.get_or_init(||EditorViews::new(self));
         pane.page.set("rewrite");pane.syncing.set(true);label(pane.h(SOURCE),value);label(pane.h(RESULT),"");pane.syncing.set(false);
-        pane.fixed.set(true);unsafe{SendMessageW(pane.h(SOURCE),0x00cf,1,0);}self.layout();
+        self.layout();
+        crate::shell::focus(pane.h(SOURCE));
     }
     pub(crate) fn choose_rewrite_model(&self,models:&[String])->Option<String>{
         let pane=self.editor_views.get()?;
@@ -110,7 +111,6 @@ impl Ui{
         }
         let pane=self.editor_views.get_or_init(||EditorViews::new(self));let page=self.page;
         if pane.page.replace(page)!=page&&page=="rewrite"{
-            pane.fixed.set(false);unsafe{SendMessageW(pane.h(SOURCE),0x00cf,0,0);}
             self.set_detail(&window_text(pane.h(SOURCE),256*1024));
             self.set_input(&window_text(pane.h(PRESET),1000));
         }
@@ -129,12 +129,12 @@ impl Ui{
             put(BACK,14,10,103,28);put(TONE,154,10,96,28);
             let mut x=256;let custom=pane.preset.get()==3;
             if custom{let width=(w-481).clamp(65,180);put(PRESET,x,12,width,24);x+=width+6;}
-            let footer_x=w-28;let row2=x+if busy{204}else{139}>footer_x;
+            let options_x=w-38;let row2=x+if busy{202}else{143}>options_x-6;
             let mut ax=if row2{14}else{x};let ay=if row2{44}else{10};
             put(SUBMIT,ax,ay,62,28);ax+=68;
             if busy{put(CANCEL,ax,ay,53,28);ax+=59;}
             put(COPY,ax,ay,75,28);
-            if !pane.fixed.get(){put(OPTIONS,w-38,10,25,28);}
+            put(OPTIONS,options_x,10,25,28);
             unsafe{SetPropW(pane.h(RESULT),wide("BuddyRewriteHintColor").as_ptr(),(mix(self.appearance.0,self.appearance.2,158)as usize+1)as _);}
             let two=if row2{86}else{52};let half=(w-38)/2;let (_,footer)=self.rewrite_footer(self.px(w-28));let height=(h-two-38-footer).max(24);
             put(SOURCE,22,two+18,half-16,height);put(RESULT,32+half,two+18,half-16,height);

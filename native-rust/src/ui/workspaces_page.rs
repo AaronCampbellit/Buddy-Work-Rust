@@ -106,7 +106,9 @@ impl Card{
         match (self.section,self.kind.as_str()){
             ("clipboard",kind)=>{
                 let mut result=match kind{"Image"=>vec![("markup",Symbol::Image,"Open image"),("save",Symbol::Save,"Save image")],"Link"=>vec![("copy",Symbol::Copy,"Copy link")],_=>vec![("rewrite",Symbol::Pencil,"Rewrite text")]};
-                result.push(("pin",Symbol::Pin,if self.pinned{"Unpin item"}else{"Pin item"}));result.push(("remove",Symbol::Trash,"Remove item"));result
+                result.push(("pin",Symbol::Pin,if self.pinned{"Unpin item"}else{"Pin item"}));result.push(("remove",Symbol::Trash,"Remove item"));
+                if kind=="Text"{result.push(("menu",Symbol::More,"More actions"));}
+                result
             }
             ("quick",_)=>vec![("remove",Symbol::Trash,"Remove pin")],
             ("files",_)=>vec![("menu",Symbol::More,"File actions")],
@@ -505,7 +507,11 @@ impl Ui{
             let Some((card,part))=s.card(id)else{return true};
             let actions=card.actions();
             let action=if code==CONTEXT{
-                if card.section=="clipboard"&&card.kind=="Image"{"markup"}else{"menu"}
+                match (card.section,card.kind.as_str(),part){
+                    ("clipboard","Image",_)=>"markup",
+                    ("clipboard","Text",0)=>"rewrite",
+                    _=>"menu",
+                }
             }else if part==0{
                 if card.section=="clipboard"&&card.kind!="Link"{"copy"}else{"open"}
             }else if let Some((action,_,_))=actions.get(part-1){action}else{return true};
