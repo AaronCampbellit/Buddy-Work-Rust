@@ -1,6 +1,7 @@
 use super::{bitmap::Bitmap,platform};
 #[path="markup_controls.rs"] mod controls;
 use controls::{EditorChrome,Overlay};
+use windows_sys::Win32::UI::Controls::{BeginBufferedPaint, BufferedPaintInit, BufferedPaintUnInit, EndBufferedPaint, BPBF_COMPATIBLEBITMAP};
 use serde::{Serialize,Deserialize};
 use std::{cell::RefCell,path::{Path,PathBuf},ptr::{null,null_mut},sync::{mpsc,Mutex,OnceLock},collections::HashSet};
 use windows_sys::Win32::{Foundation::*,Graphics::Gdi::*,System::LibraryLoader::GetModuleHandleW,UI::{WindowsAndMessaging::*,Input::KeyboardAndMouse::{SetCapture,ReleaseCapture,GetKeyState,VK_CONTROL,VK_SHIFT,VK_DELETE}}};
@@ -352,6 +353,7 @@ unsafe fn window(editor:&RefCell<Editor>,opened:impl FnOnce(HWND))->Result<(),St
     let hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,class.as_ptr(),platform::wide("Buddy image markup · Ready").as_ptr(),
         WS_POPUP|WS_CLIPCHILDREN,x,y,w,height,null_mut(),null_mut(),instance,editor as *const _ as _);
     if hwnd.is_null(){return Err(format!("Cannot open image editor: {}",std::io::Error::last_os_error()));}
+    let buffered = BufferedPaintInit() >= 0;
     ShowWindow(hwnd,SW_SHOW);opened(hwnd);
     // Attach ownership after signaling readiness. Creating an owned window across
     // UI threads synchronously while its owner is waiting can deadlock at startup.
@@ -375,6 +377,7 @@ unsafe fn window(editor:&RefCell<Editor>,opened:impl FnOnce(HWND))->Result<(),St
         let typing=msg.hwnd==editor.borrow().edit;
         if (typing&&!(msg.message==WM_KEYDOWN&&msg.wParam==9)) || IsDialogMessageW(hwnd,&msg)==0{TranslateMessage(&msg);DispatchMessageW(&msg);}
     }
+    if buffered {BufferedPaintUnInit();}
     Ok(())
 }
 unsafe fn command(h:HWND,e:&mut Editor,id:usize)->Result<(),String>{
@@ -419,7 +422,7 @@ unsafe fn command(h:HWND,e:&mut Editor,id:usize)->Result<(),String>{
         200..=205=>e.ink=controls::COLORS[id-200],
         210..=212=>e.width=[2,4,9][id-210],_=>controls::command(h,e,id)?
     }
-    controls::layout(h,e);InvalidateRect(h,null(),1);Ok(())
+    controls::layout(h,e);controls::invalidate_bars(h,e);invalidate_canvas(h,e);Ok(())
 }
 unsafe fn finish_scan(h:HWND,e:&mut Editor)->Result<(),String> {
     let Some((revision,copy,rx))=e.pending.as_ref()else{return Ok(())};
@@ -442,7 +445,7 @@ unsafe fn finish_scan(h:HWND,e:&mut Editor)->Result<(),String> {
         "Buddy image markup · Drag to select characters, Ctrl+C to copy, Shift-click for a line"
     };
     SetWindowTextW(h,platform::wide(title).as_ptr());
-    InvalidateRect(h,null(),0);
+    invalidate_canvas(h,e);
     Ok(())
 }
 fn text_content(scan:&crate::devices::Scan)->String{
@@ -491,7 +494,7 @@ unsafe fn text_pointer(h:HWND,e:&mut Editor,lp:LPARAM,stage:u8)->Result<(),Strin
         }
     }
     if stage==2{e.selecting_text=false;ReleaseCapture();}
-    InvalidateRect(h,null(),1);Ok(())
+    invalidate_canvas(h,e);Ok(())
 }
 unsafe fn begin_drag(h:HWND,e:&mut Editor,lp:LPARAM)->Result<(),String>{
     if e.original_mode{return Ok(())}
@@ -509,12 +512,63 @@ unsafe fn begin_drag(h:HWND,e:&mut Editor,lp:LPARAM)->Result<(),String>{
         for px in shade.pixels.chunks_exact_mut(4){for c in &mut px[..3]{*c=(u16::from(*c)*45/100)as u8;}}
         e.crop_shade=Some(shade);
     }
-    e.drag=vec![p];SetCapture(h);InvalidateRect(h,null(),0);
+    e.drag=vec![p];SetCapture(h);invalidate_canvas(h,e);
     Ok(())
 }
+unsafe fn invalidate_canvas(h:HWND,e:&Editor){
+    let mut client=RECT::default();GetClientRect(h,&mut client);
+    InvalidateRect(h,&e.chrome.canvas(client),0);
+}
+
+unsafe fn paint_editor(h:HWND,e:&Editor,dc:HDC){
+    let save=SaveDC(dc);let(l,t,w,ht)=e.layout(h);let draft=e.drag.last().filter(|_|e.drag.len()>1&&(e.tool!=Tool::Crop||e.handle.is_some()))
+        .and_then(|&p|e.draft(p,GetKeyState(VK_SHIFT as i32)<0).ok().flatten());
+    let preview=draft.as_ref().map(|doc|e.preview(doc));
+    let b=preview.as_ref().or(e.matte.as_ref()).unwrap_or_else(||e.view());let mut client=RECT::default();GetClientRect(h,&mut client);
+    controls::paint(h,e,dc,client);controls::clip_history(e,dc,client);
+    let canvas=e.chrome.canvas(client);IntersectClipRect(dc,canvas.left,canvas.top,canvas.right,canvas.bottom);SetStretchBltMode(dc,HALFTONE);StretchDIBits(dc,l,t,w,ht,0,0,b.width as i32,b.height as i32,b.pixels.as_ptr().cast(),&info(b),DIB_RGB_COLORS,SRCCOPY);
+    let crop=if e.original_mode{[0;4]}else{e.doc.crop.unwrap_or([0;4])};let xy=|p:Point|(l+((p.i-crop[0])as i64*w as i64/b.width as i64)as i32,t+((p.j-crop[1])as i64*ht as i64/b.height as i64)as i32);
+    if let Some(shade)=e.crop_shade.as_ref().filter(|_|e.drag.len()>1){
+        let (x1,y1)=xy(e.drag[0]);let (x2,y2)=xy(*e.drag.last().unwrap());
+        let selection=RECT{left:x1.min(x2),top:y1.min(y2),right:x1.max(x2),bottom:y1.max(y2)};
+        let state=SaveDC(dc);ExcludeClipRect(dc,selection.left,selection.top,selection.right,selection.bottom);
+        StretchDIBits(dc,l,t,w,ht,0,0,shade.width as i32,shade.height as i32,shade.pixels.as_ptr().cast(),&info(shade),DIB_RGB_COLORS,SRCCOPY);
+        RestoreDC(dc,state);DrawFocusRect(dc,&selection);
+    }
+    let displayed_doc=draft.as_ref().unwrap_or(&e.doc);
+    if let Some(mark)=e.selected.filter(|_|!e.original_mode&&!e.chrome.scan_mode).and_then(|i|displayed_doc.marks.get(i)){
+        let [x,y,r,b]=bounds(mark);let(l,t)=xy(Point{i:x,j:y});let(r,b)=xy(Point{i:r,j:b});
+        DrawFocusRect(dc,&RECT{left:l,top:t,right:r.max(l+1),bottom:b.max(t+1)});
+        let radius=e.chrome.px(4).max(2);
+        for (_,point) in handles(mark){let(x,y)=xy(point);Ellipse(dc,x-radius,y-radius,x+radius+1,y+radius+1);}
+    }
+    if let Some(scan)=&e.words {
+        let selection=e.text_selection.map(|(a,b)|(a.min(b),a.max(b)));
+        let mut start=0;
+        for line in &scan.lines{
+            for word in line{
+                let len=word.text.chars().count();
+                let top=Point{i:word.x+crop[0],j:word.y+crop[1]};
+                let (x,y)=xy(top);
+                let (r,b)=xy(Point{i:top.i+word.width,j:top.j+word.height});
+
+                if let Some((a,z))=selection.filter(|(a,z)|*a<start+len&&*z>start){
+                    let l=x+((r-x)as i64*(a.max(start)-start)as i64/len.max(1)as i64)as i32;
+                    let end=x+((r-x)as i64*(z.min(start+len)-start)as i64/len.max(1)as i64)as i32;
+                    InvertRect(dc,&RECT{left:l,top:y,right:end,bottom:b});
+                }
+                start+=len+1;
+            }
+            if line.is_empty(){start+=1;}
+        }
+    }
+    RestoreDC(dc,save);
+}
+
 unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
     if msg==WM_NCCREATE {let cs=&*(lp as *const CREATESTRUCTW);SetWindowLongPtrW(h,GWLP_USERDATA,cs.lpCreateParams as isize);}
     if msg==WM_DESTROY { SetWindowLongPtrW(h,GWLP_USERDATA,0); PostQuitMessage(0); return 0; }
+    if msg==WM_ERASEBKGND{return 1;}
     let ptr=GetWindowLongPtrW(h,GWLP_USERDATA)as *const RefCell<Editor>;
     if ptr.is_null(){return DefWindowProcW(h,msg,wp,lp);}
     let Ok(mut editor)=(*ptr).try_borrow_mut() else { return DefWindowProcW(h,msg,wp,lp); };
@@ -523,70 +577,51 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
         WM_CREATE=>{controls::create(h,e);controls::layout(h,e);Ok(())}
         WM_DRAWITEM if lp!=0=>{controls::draw(h,e,&*(lp as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT));return 1;}
         WM_CTLCOLORLISTBOX|WM_CTLCOLOREDIT=>{let (_,field,ink,_)=e.chrome.overlay.colors;let dc=wp as HDC;SetTextColor(dc,ink);SetBkColor(dc,field);SetDCBrushColor(dc,field);return GetStockObject(DC_BRUSH)as _;}
-        WM_ERASEBKGND=>return 1,
-        WM_PAINT|WM_PRINT|WM_PRINTCLIENT=>{let mut ps=PAINTSTRUCT::default();let dc=if msg==WM_PAINT{BeginPaint(h,&mut ps)}else{wp as HDC};if dc.is_null(){return 0}let save=SaveDC(dc);let(l,t,w,ht)=e.layout(h);let draft=e.drag.last().filter(|_|e.drag.len()>1&&(e.tool!=Tool::Crop||e.handle.is_some()))
-                .and_then(|&p|e.draft(p,GetKeyState(VK_SHIFT as i32)<0).ok().flatten());
-            let preview=draft.as_ref().map(|doc|e.preview(doc));
-            let b=preview.as_ref().or(e.matte.as_ref()).unwrap_or_else(||e.view());let mut client=RECT::default();GetClientRect(h,&mut client);
-            controls::paint(h,e,dc,client);controls::clip_history(e,dc,client);let stage=e.chrome.stage(client);IntersectClipRect(dc,0,stage.top-e.chrome.px(14),client.right,client.bottom-e.chrome.px(27));SetStretchBltMode(dc,HALFTONE);StretchDIBits(dc,l,t,w,ht,0,0,b.width as i32,b.height as i32,b.pixels.as_ptr().cast(),&info(b),DIB_RGB_COLORS,SRCCOPY);
-            let crop=if e.original_mode{[0;4]}else{e.doc.crop.unwrap_or([0;4])};let xy=|p:Point|(l+((p.i-crop[0])as i64*w as i64/b.width as i64)as i32,t+((p.j-crop[1])as i64*ht as i64/b.height as i64)as i32);
-            if let Some(shade)=e.crop_shade.as_ref().filter(|_|e.drag.len()>1){
-                let (x1,y1)=xy(e.drag[0]);let (x2,y2)=xy(*e.drag.last().unwrap());
-                let selection=RECT{left:x1.min(x2),top:y1.min(y2),right:x1.max(x2),bottom:y1.max(y2)};
-                let state=SaveDC(dc);ExcludeClipRect(dc,selection.left,selection.top,selection.right,selection.bottom);
-                StretchDIBits(dc,l,t,w,ht,0,0,shade.width as i32,shade.height as i32,shade.pixels.as_ptr().cast(),&info(shade),DIB_RGB_COLORS,SRCCOPY);
-                RestoreDC(dc,state);DrawFocusRect(dc,&selection);
-            }
-            let displayed_doc=draft.as_ref().unwrap_or(&e.doc);
-            if let Some(mark)=e.selected.filter(|_|!e.original_mode&&!e.chrome.scan_mode).and_then(|i|displayed_doc.marks.get(i)){
-                let [x,y,r,b]=bounds(mark);let(l,t)=xy(Point{i:x,j:y});let(r,b)=xy(Point{i:r,j:b});
-                DrawFocusRect(dc,&RECT{left:l,top:t,right:r.max(l+1),bottom:b.max(t+1)});
-                let radius=e.chrome.px(4).max(2);
-                for (_,point) in handles(mark){let(x,y)=xy(point);Ellipse(dc,x-radius,y-radius,x+radius+1,y+radius+1);}
-            }
-            if let Some(scan)=&e.words {
-                let selection=e.text_selection.map(|(a,b)|(a.min(b),a.max(b)));
-                let mut start=0;
-                for line in &scan.lines{
-                    for word in line{
-                        let len=word.text.chars().count();
-                        let top=Point{i:word.x+crop[0],j:word.y+crop[1]};
-                        let (x,y)=xy(top);
-                        let (r,b)=xy(Point{i:top.i+word.width,j:top.j+word.height});
-
-                        if let Some((a,z))=selection.filter(|(a,z)|*a<start+len&&*z>start){
-                            let l=x+((r-x)as i64*(a.max(start)-start)as i64/len.max(1)as i64)as i32;
-                            let end=x+((r-x)as i64*(z.min(start+len)-start)as i64/len.max(1)as i64)as i32;
-                            InvertRect(dc,&RECT{left:l,top:y,right:end,bottom:b});
-                        }
-                        start+=len+1;
-                    }
-                    if line.is_empty(){start+=1;}
+        WM_PAINT=>{
+            let mut ps=PAINTSTRUCT::default();
+            let target=BeginPaint(h,&mut ps);
+            if !target.is_null() && IsRectEmpty(&ps.rcPaint)==0 {
+                let mut dc=null_mut();
+                let buffer=BeginBufferedPaint(target,&ps.rcPaint,BPBF_COMPATIBLEBITMAP,null(),&mut dc);
+                if buffer!=0 {
+                    paint_editor(h,e,dc);
+                    if EndBufferedPaint(buffer,1)<0 {paint_editor(h,e,target);}
+                } else {
+                    paint_editor(h,e,target);
                 }
             }
-            RestoreDC(dc,save);if msg==WM_PAINT{EndPaint(h,&ps);}else if lp as i32&PRF_CHILDREN!=0{controls::print_controls(h,e,dc);}Ok(())}
-        WM_TIMER if wp==1=>{let result=finish_scan(h,e);if e.pending.is_none(){controls::layout(h,e);}result},
+            EndPaint(h,&ps);Ok(())
+        }
+        WM_PRINT|WM_PRINTCLIENT=>{
+            let dc=wp as HDC;
+            if !dc.is_null(){
+                paint_editor(h,e,dc);
+                if lp as i32&PRF_CHILDREN!=0{controls::print_controls(h,e,dc);}
+            }
+            Ok(())
+        }
+        WM_TIMER if wp==1=>{let result=finish_scan(h,e);if e.pending.is_none(){controls::layout(h,e);controls::invalidate_bars(h,e);}result},
         WM_SIZE=>{controls::layout(h,e);InvalidateRect(h,null(),1);Ok(())}
         WM_COMMAND if lp==0||(wp>>16)==BN_CLICKED as usize=>command(h,e,wp&65535),
         WM_COMMAND if wp&65535==405&&(wp>>16)==LBN_SELCHANGE as usize=>controls::select_history(h,e),
         WM_COMMAND if wp&65535==450&&(wp>>16)==EN_KILLFOCUS as usize=>controls::command(h,e,440),
         WM_KEYDOWN=>{let ctrl=GetKeyState(VK_CONTROL as i32)<0;
             if ctrl&&wp==67&&e.words.is_some(){command(h,e,8)}
-            else if ctrl&&wp==65&&e.words.is_some(){let len=text_content(e.words.as_ref().unwrap()).chars().count();e.text_selection=Some((0,len));InvalidateRect(h,null(),1);Ok(())}
-            else if wp==27 {e.clear_drag();e.selecting_text=false;e.panning=None;ReleaseCapture();InvalidateRect(h,null(),1);Ok(())}
+            else if ctrl&&wp==65&&e.words.is_some(){let len=text_content(e.words.as_ref().unwrap()).chars().count();e.text_selection=Some((0,len));invalidate_canvas(h,e);Ok(())}
+            else if wp==27 {e.clear_drag();e.selecting_text=false;e.panning=None;ReleaseCapture();invalidate_canvas(h,e);Ok(())}
             else if wp==VK_DELETE as usize {command(h,e,13)}else if ctrl&&wp==90 {command(h,e,11)}else if ctrl&&wp==89{command(h,e,12)}else{return DefWindowProcW(h,msg,wp,lp);}}
         WM_MOUSEWHEEL=>command(h,e,if ((wp>>16)as i16)>0{300}else{301}),
         WM_MBUTTONDOWN=>{e.panning=Some(((lp as i16)as i32,((lp>>16)as i16)as i32));SetCapture(h);Ok(())}
         WM_MBUTTONUP=>{e.panning=None;ReleaseCapture();Ok(())}
-        WM_MOUSEMOVE if e.panning.is_some()=>{let last=e.panning.unwrap();let next=((lp as i16)as i32,((lp>>16)as i16)as i32);e.pan.0+=next.0-last.0;e.pan.1+=next.1-last.1;e.panning=Some(next);e.clamp_pan(h);InvalidateRect(h,null(),1);Ok(())}
+        WM_MOUSEMOVE if e.panning.is_some()=>{let last=e.panning.unwrap();let next=((lp as i16)as i32,((lp>>16)as i16)as i32);e.pan.0+=next.0-last.0;e.pan.1+=next.1-last.1;e.panning=Some(next);e.clamp_pan(h);invalidate_canvas(h,e);Ok(())}
 
         WM_LBUTTONDOWN if e.chrome.scan_mode=>text_pointer(h,e,lp,0),
         WM_MOUSEMOVE if e.selecting_text=>text_pointer(h,e,lp,1),
         WM_LBUTTONUP if e.selecting_text=>text_pointer(h,e,lp,2),
         WM_LBUTTONDOWN=>begin_drag(h,e,lp),
-        WM_MOUSEMOVE=>{if !e.drag.is_empty(){if let Some(p)=e.point(h,lp,true){if e.tool!=Tool::Pen||e.handle.is_some(){e.drag.truncate(1);}if e.drag.len()<10_000&&e.drag.last()!=Some(&p){e.drag.push(p);}InvalidateRect(h,null(),0);}}Ok(())}
-        WM_LBUTTONUP=>{if e.drag.is_empty(){return 0;}let p=e.point(h,lp,true).unwrap_or(e.drag[0]);let r=e.finish(p,GetKeyState(VK_SHIFT as i32)<0);e.clear_drag();ReleaseCapture();controls::layout(h,e);InvalidateRect(h,null(),1);r}
-        WM_CAPTURECHANGED|WM_KILLFOCUS=>{e.clear_drag();e.panning=None;e.selecting_text=false;InvalidateRect(h,null(),0);Ok(())}
+        WM_MOUSEMOVE=>{if !e.drag.is_empty(){if let Some(p)=e.point(h,lp,true){if e.tool!=Tool::Pen||e.handle.is_some(){e.drag.truncate(1);}if e.drag.len()<10_000&&e.drag.last()!=Some(&p){e.drag.push(p);}invalidate_canvas(h,e);}}Ok(())}
+        WM_LBUTTONUP=>{if e.drag.is_empty(){return 0;}let p=e.point(h,lp,true).unwrap_or(e.drag[0]);let r=e.finish(p,GetKeyState(VK_SHIFT as i32)<0);e.clear_drag();ReleaseCapture();controls::layout(h,e);invalidate_canvas(h,e);r}
+        WM_CAPTURECHANGED|WM_KILLFOCUS=>{e.clear_drag();e.panning=None;e.selecting_text=false;invalidate_canvas(h,e);Ok(())}
         _=>return DefWindowProcW(h,msg,wp,lp)
     };
     if let Err(message)=result{SetWindowTextW(h,platform::wide(format!("Buddy markup · {message}")).as_ptr());InvalidateRect(h,null(),0);}

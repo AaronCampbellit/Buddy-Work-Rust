@@ -44,16 +44,19 @@ pub(super) fn image_geometry(work:RECT,scale:f32,placement:&str,width:usize,heig
 }
 pub(super) struct EditorChrome{
     pub overlay:Overlay, pub opacity:u32,pub font_size:i32,history:bool,text_point:Option<Point>,pub scan_mode:bool,
-    fonts:[HFONT;2],history_revision:u64,
+    fonts:[HFONT;2],history_revision:u64, layout:Option<(i32,i32,bool,bool)>,
 }
 impl EditorChrome{
     pub(super) fn new(overlay:Overlay)->Self{
         let fonts=[10,9].map(|size|unsafe{CreateFontW(-(size as f32*overlay.scale).round()as i32,0,0,0,400,0,0,0,
             DEFAULT_CHARSET as u32,OUT_DEFAULT_PRECIS as u32,CLIP_DEFAULT_PRECIS as u32,ANTIALIASED_QUALITY as u32,0,platform::wide("Segoe UI").as_ptr())});
-        Self{overlay,fonts,opacity:100,font_size:28,history:false,text_point:None,scan_mode:false,history_revision:u64::MAX}
+        Self{overlay,fonts,opacity:100,font_size:28,history:false,text_point:None,scan_mode:false,history_revision:u64::MAX,layout:None}
     }
     pub(super) fn px(&self,n:i32)->i32{(n as f32*self.overlay.scale).round()as i32}
     fn dip(&self,n:i32)->i32{(n as f32/self.overlay.scale).round()as i32}
+    pub(super) fn canvas(&self,client:RECT)->RECT{
+        RECT{top:self.stage(client).top-self.px(14),bottom:client.bottom-self.px(27),..client}
+    }
     pub(super) fn stage(&self,client:RECT)->RECT{
         RECT{left:self.px(14),top:self.px(92),right:client.right-self.px(14),bottom:client.bottom-self.px(41)}
     }
@@ -84,8 +87,8 @@ pub(super) unsafe fn create(h:HWND,e:&mut Editor){
     create_child(h,e,"LISTBOX","Tool history",405,WS_VSCROLL|(LBS_NOTIFY|LBS_NOINTEGRALHEIGHT)as u32);
     e.edit=create_child(h,e,"EDIT","",450,(ES_MULTILINE|ES_WANTRETURN|ES_AUTOVSCROLL)as u32);SendMessageW(e.edit,EM_SETLIMITTEXT,2000,0);SendMessageW(e.edit,0x1501,1,platform::wide("Type here…").as_ptr()as _);
 }
-pub(super) unsafe fn layout(h:HWND,e:&mut Editor){
-    let mut r=RECT::default();GetClientRect(h,&mut r);let c=&e.chrome;let radius=c.px(22);let w=c.dip(r.right);let height=c.dip(r.bottom);
+unsafe fn position_controls(h:HWND,e:&Editor,r:RECT,scan_controls:bool){
+    let c=&e.chrome;let w=c.dip(r.right);let height=c.dip(r.bottom);
     let mut keep=Vec::new();
     let mut place=|id:usize,x,y,ww,hh|{let child=GetDlgItem(h,id as _);SetWindowPos(child,null_mut(),c.px(x),c.px(y),c.px(ww),c.px(hh),SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);keep.push(id);};
     let mut x=7;
@@ -103,7 +106,7 @@ pub(super) unsafe fn layout(h:HWND,e:&mut Editor){
         place(424,x,8,36,26);
     }else if x<w-150{place(425,x,8,33,26);}
     place(2,w-141,7,50,28);place(1,w-88,7,54,28);place(6,w-31,7,26,28);
-    place(400,9,48,64,24);if e.chrome.scan_mode||e.words.is_some()||e.pending.is_some(){place(7,w-125,48,49,24);place(8,w-68,48,59,24);}
+    place(400,9,48,64,24);if scan_controls{place(7,w-125,48,49,24);place(8,w-68,48,59,24);}
     place(301,w-86,height-25,24,23);place(302,w-63,height-25,35,23);place(300,w-27,height-25,24,23);
     if c.history{
         place(405,w-221,107,207,(height-213).max(35));place(406,w-221,height-99,98,23);place(14,w-118,height-99,103,23);
@@ -112,11 +115,42 @@ pub(super) unsafe fn layout(h:HWND,e:&mut Editor){
     for id in (100..110).chain(200..206).chain(EXTRA.iter().map(|p|p.0)).chain([405]){
         if !keep.contains(&id){ShowWindow(GetDlgItem(h,id as _),SW_HIDE);}
     }
+}
+
+pub(super) unsafe fn invalidate_bars(h:HWND,e:&Editor){
+    let mut client=RECT::default();GetClientRect(h,&mut client);
+    let canvas=e.chrome.canvas(client);
+    for band in [RECT{bottom:canvas.top,..client},RECT{top:canvas.bottom,..client}] {
+        RedrawWindow(h,&band,null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);
+    }
+}
+
+pub(super) unsafe fn layout(h:HWND,e:&mut Editor){
+    let mut r=RECT::default();GetClientRect(h,&mut r);
+    let scan_controls=e.chrome.scan_mode||e.words.is_some()||e.pending.is_some();
+    let geometry=(r.right,r.bottom,e.chrome.history,scan_controls);
+    let previous=e.chrome.layout.replace(geometry);
+    if previous!=Some(geometry){
+        position_controls(h,e,r,scan_controls);
+        RedrawWindow(h,null(),null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);
+    }
+    if previous.map(|g|(g.0,g.1))!=Some((r.right,r.bottom)){
+        let radius=e.chrome.px(22);
+        let region=CreateRoundRectRgn(0,-radius*2,r.right+1,r.bottom+1,radius*2,radius*2);
+        if !region.is_null(){
+            let visible=CreateRectRgn(0,0,r.right,r.bottom);
+            if !visible.is_null(){CombineRgn(region,region,visible,RGN_AND);DeleteObject(visible);}
+            if SetWindowRgn(h,region,1)==0{DeleteObject(region);}
+        }
+    }
     for(id,enabled)in[(11,!e.undo.is_empty()),(12,!e.redo.is_empty()),(13,e.selected.is_some()),(406,e.selected.is_some()),(14,e.doc.crop.is_some()),(8,e.words.is_some()),
         (7,e.pending.is_none()),(420,e.width>1),(421,e.width<24),(422,e.chrome.opacity>10),(423,e.chrome.opacity<100),(301,e.zoom>0.25),(300,e.zoom<3.)]{
         let button=GetDlgItem(h,id);
-        EnableWindow(button,enabled as _);
-        chrome::disabled_tip(h,button,!enabled);
+        if (windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(button)!=0)!=enabled {
+            EnableWindow(button,enabled as _);
+            chrome::disabled_tip(h,button,!enabled);
+            InvalidateRect(button,null(),0);
+        }
     }
     if e.chrome.history && e.chrome.history_revision!=e.revision{
         let list=GetDlgItem(h,405);SendMessageW(list,WM_SETREDRAW,0,0);SendMessageW(list,LB_RESETCONTENT,0,0);
@@ -127,14 +161,10 @@ pub(super) unsafe fn layout(h:HWND,e:&mut Editor){
     }
     if e.chrome.history{if let Some(i)=e.selected{SendMessageW(GetDlgItem(h,405),LB_SETCURSEL,e.doc.marks.len().saturating_sub(i+1),0);}}
     if e.chrome.text_point.is_none(){ShowWindow(e.edit,SW_HIDE);}
-    let region=CreateRoundRectRgn(0,-radius*2,r.right+1,r.bottom+1,radius*2,radius*2);
-    if !region.is_null(){
-        let visible=CreateRectRgn(0,0,r.right,r.bottom);
-        if !visible.is_null(){CombineRgn(region,region,visible,RGN_AND);DeleteObject(visible);}
-        if SetWindowRgn(h,region,1)==0{DeleteObject(region);}
-    }
-    RedrawWindow(h,null(),null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);
+    // An edit can change the annotation count and image size in the status bar.
+    RedrawWindow(h,&RECT{top:e.chrome.canvas(r).bottom,..r},null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);
 }
+
 pub(super) unsafe fn paint(h:HWND,e:&Editor,dc:HDC,r:RECT){
     let c=&e.chrome;let (bg,field,ink,_)=c.overlay.colors;let muted=mix(bg,ink,160);let edge=mix(bg,ink,40);
     let w=c.dip(r.right);let height=c.dip(r.bottom);
@@ -213,7 +243,7 @@ pub(super) unsafe fn print_controls(h:HWND,e:&Editor,dc:HDC){
 pub(super) unsafe fn select_history(h:HWND,e:&mut Editor)->Result<(),String>{
     let selected=SendMessageW(GetDlgItem(h,405),LB_GETCURSEL,0,0);
     if selected>=0{if let Some(i)=e.doc.marks.len().checked_sub(selected as usize+1){e.selected=Some(i);e.tool=Tool::Select;e.words=None;e.chrome.scan_mode=false;}}
-    layout(h,e);Ok(())
+    layout(h,e);invalidate_bars(h,e);super::invalidate_canvas(h,e);Ok(())
 }
 pub(super) unsafe fn start_text(h:HWND,e:&mut Editor,lp:isize)->Result<(),String>{
     let Some(p)=e.point(h,lp,false)else{return Ok(())};
