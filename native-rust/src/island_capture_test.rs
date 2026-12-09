@@ -1464,6 +1464,13 @@ fn scroll_home_and_edit_note_lists() {
             lParam:(pt.x as isize&65535)|((pt.y as isize)<<16),..Default::default()};
         chrome::scroll::route_wheel(&mut wheel);
         assert_eq!(wheel.hwnd,preview,"pointer over plain Home note routes wheel to its viewer");
+        let mut bounds=RECT::default();GetWindowRect(preview,&mut bounds);
+        let mut footer=RECT::default();GetWindowRect(GetDlgItem(h,ui::ACTION as i32),&mut footer);
+        for (x,y) in [(bounds.left-4,pt.y),(footer.left+8,footer.top+4)] {
+            wheel.hwnd=h;wheel.lParam=(x as isize&65535)|((y as isize)<<16);
+            chrome::scroll::route_wheel(&mut wheel);
+            assert_eq!(wheel.hwnd,preview,"Home note padding and footer route to the same document");
+        }
         DispatchMessageW(&wheel);
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(2);
         while scroll()==0 && std::time::Instant::now()<deadline {

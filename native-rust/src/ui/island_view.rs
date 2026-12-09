@@ -122,6 +122,23 @@ impl Ui {
     fn media_visible(&self)->bool {self.page=="home" && activity::has_media_session()}
     pub(super) fn panel_width(&self,w:i32)->i32 {if self.media_visible(){(w-self.px(10))*57/100}else{w}}
 
+    fn home_note_panel(&self,body:RECT)->RECT {
+        let left=body.left+self.px(30);
+        let top=body.top+self.px(88)+self.px(2);
+        let width=self.panel_width(body.right-body.left-self.px(60));
+        rect(left,top,width,body.bottom-self.px(17)-top)
+    }
+
+    pub(crate) fn home_wheel_target(&self,root:Handle,mut point:windows_sys::Win32::Foundation::POINT)->Option<Handle> {
+        if root!=self.hwnd.0 || self.page!="home" || !self.expanded || crate::island::frame().animating{return None}
+        let editor=self.home_note_view()?.editor;
+        unsafe {
+            if GetWindowLongW(editor,GWL_STYLE) as u32 & WS_VISIBLE==0{return None}
+            ScreenToClient(root,&mut point);
+            (PtInRect(&self.home_note_panel(self.body()),point)!=0).then_some(editor)
+        }
+    }
+
     // Use the actual button as the menu anchor for keyboard and pointer activation alike.
     pub(super) fn choose(&self,anchor:Handle,labels:&[String])->Option<usize>{unsafe{
         let menu=CreatePopupMenu();if menu.is_null(){return None}
@@ -508,8 +525,7 @@ impl Ui {
         fill(dc,box_at(p(30),p(46),inner,p(1).max(1)),edge);
         if self.page=="widgets" {if let Some(widgets)=self.widgets_page.get(){widgets.paint(self,dc,box_at(p(30),top,inner,bottom-top));}}
         else if self.page=="home" {
-            let panel_w=self.panel_width(inner);
-            panel(dc,box_at(p(30),top+p(2),panel_w,bottom-top-p(2)),p(10),field,edge);
+            panel(dc,self.home_note_panel(r),p(10),field,edge);
             self.paint_home_media(dc,box_at(p(30),top,inner,bottom-top));
         } else if self.page=="media" { self.paint_home_media(dc,box_at(p(30),top,inner,bottom-top)); }
         else if self.page=="notes" { self.paint_notes(dc,r); }
