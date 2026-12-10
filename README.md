@@ -6,7 +6,7 @@ Buddy keeps notes, clipboard history, downloads, timers, and device controls in 
 
 **[Download the Windows x64 installer (.exe)][preview-setup]** · [Portable ZIP][preview-zip] · [Preview release notes and checksums][preview-release]
 
-Quit Buddy from the tray if it’s running, then run `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`. This build includes theme-aware note pasting, word deletion shortcuts, scrollable Home notes, checklists, and image tool names on hover.
+Quit Buddy from the tray if it’s running, then run `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`. In this preview you can scroll anywhere over a Home note card and right-click a clipboard text clip to open an editable draft in Rewrite. Dragging a tool in Image markup now redraws only the canvas, so the toolbar stays steady.
 
 **Beta.58 packages** · [Windows installer][setup] · [Portable ZIP][portable] · [Release notes and checksums][release]
 
@@ -229,9 +229,9 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[preview-setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-note-paste-and-word-delete/Buddy-Setup-x64.exe
-[preview-zip]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-note-paste-and-word-delete/Buddy-Note-Editing-x64.zip
-[preview-release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/preview-note-paste-and-word-delete
+[preview-setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-25c28c2/Buddy-Setup-x64.exe
+[preview-zip]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-25c28c2/Buddy-Portable-x64.zip
+[preview-release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/preview-25c28c2
 [setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Setup-x64.exe
 [portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
