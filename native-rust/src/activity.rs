@@ -15,7 +15,7 @@ type Outcome = Result<View, String>;
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(crate) struct Transport {pub previous:bool,pub play:bool,pub pause:bool,pub next:bool,pub seek:bool}
 #[derive(Default, Clone)]
-struct View { rows: Vec<String>, detail: String, status: String, url: Option<String>, media_playing: Option<bool>, transport:Transport, position:i64, duration:i64, privacy: Option<String>, notifications: Option<Vec<(String,String)>> }
+struct View { installer:Option<update::Installer>,saved_update:Option<PathBuf>,rows: Vec<String>, detail: String, status: String, url: Option<String>, media_playing: Option<bool>, transport:Transport, position:i64, duration:i64, privacy: Option<String>, notifications: Option<Vec<(String,String)>> }
 impl View {
     fn status(value: &str) -> Self { Self { status: value.to_owned(), ..Self::default() } }
 }
@@ -221,8 +221,16 @@ pub fn action(ui: &mut Ui, page: &str, name: &str) -> Result<String,String> {
                 Ok("Capturing 15 seconds…".into())
             }
             "open" => {let dir=ui.profile.join("diagnostics");fs::create_dir_all(&dir).map_err(|e|e.to_string())?;open(&dir.to_string_lossy())}
-            "update" => job("diagnostics",update::check),
-            "download" => { let url=update_feedback().1.ok_or("Check for an available update first.")?;open(&url) }
+            "update" => {
+                if !checking_for_update(){state().cache.remove("diagnostics");}
+                job("diagnostics",update::check)
+            }
+            "download" => {
+                let view=state().cache.get("diagnostics").cloned().unwrap_or_default();
+                if let Some(path)=view.saved_update{crate::workspace::reveal_download(&path)?;return Ok(view.status)}
+                if let Some(installer)=view.installer{return job("diagnostics",move||update::download(installer))}
+                open(&view.url.ok_or("Check for an available update first.")?)
+            }
             _=>Ok(String::new())
         }
         _=>Ok(String::new())
@@ -236,10 +244,18 @@ pub(crate) fn capture_feedback() -> (String, bool) {
     (state.last_capture.clone(), false)
 }
 pub(crate) fn checking_for_update() -> bool { state().busy.contains("diagnostics") }
+pub(crate) fn download_caption()->&'static str{
+    match state().cache.get("diagnostics"){
+        Some(v) if v.saved_update.is_some()=>"Show in folder",
+        Some(v) if v.installer.is_some()=>"Download installer",
+        _=>"Open release",
+    }
+}
 pub(crate) fn update_feedback() -> (String, Option<String>) {
     let s = state();
     if s.busy.contains("diagnostics") {
-        return ("Checking for updates…".into(), None);
+        let downloading=s.cache.get("diagnostics").is_some_and(|v|v.installer.is_some());
+        return (if downloading{"Downloading and verifying…"}else{"Checking for updates…"}.into(), None);
     }
     s.cache.get("diagnostics").map(|view| (view.status.clone(), view.url.clone())).unwrap_or_default()
 }

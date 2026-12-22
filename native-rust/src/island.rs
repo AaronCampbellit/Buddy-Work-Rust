@@ -74,11 +74,14 @@ pub struct Layout {
     open_radius: i32,
 }
 
+pub(crate) const WIDTH_RANGE:(i32,i32)=(50,840);
+pub(crate) const HEIGHT_RANGE:(i32,i32)=(24,160);
+
 impl Layout {
     pub fn new(work:RECT, dpi:u32, zoom:i32, placement:Placement, height:i32, widgets:&[Widget])->Self {
-        Self::sized(work,dpi,zoom,placement,height,widgets,144,Widget::default_height)
+        Self::sized(work,dpi,zoom,placement,height,widgets,(144,40),Widget::default_height)
     }
-    pub fn sized(work:RECT,dpi:u32,zoom:i32,placement:Placement,height:i32,widgets:&[Widget],compact_width:i32,card_height:impl Fn(Widget)->i32)->Self {
+    pub fn sized(work:RECT,dpi:u32,zoom:i32,placement:Placement,height:i32,widgets:&[Widget],compact:(i32,i32),card_height:impl Fn(Widget)->i32)->Self {
         let device = dpi.max(48) as f32 / 96.0;
         let scale = device * zoom.clamp(75,175) as f32 / 100.0;
         let px = |dip:i32| ((dip as f32 * scale).round() as i32).max(1);
@@ -88,8 +91,8 @@ impl Layout {
         let available=(width-margin*2).max(1);
         let gap=px(8);
         let card_space=if widgets.is_empty(){0}else{(gap+px(90)).min(available/3)};
-        let base=px(compact_width.clamp(50,840)).min(available-card_space);
-        let small_height=px(40).min(limit);
+        let base=px(compact.0.clamp(WIDTH_RANGE.0,WIDTH_RANGE.1)).min(available-card_space);
+        let small_height=px(compact.1.clamp(HEIGHT_RANGE.0,HEIGHT_RANGE.1)).min(limit);
         let large_width=px(840).min(available);
         let large_height=px(height.max(300)).min(limit);
         let card_width=|kind:Widget|px(if kind==Widget::Camera{292}else{400});
@@ -361,6 +364,24 @@ mod tests {
         let tiny=Layout::new(rect(0,0,500,300),192,175,Placement::Center,2000,&[]);
         assert!(tiny.open.right-tiny.open.left<=500);
         assert_eq!(tiny.open.bottom,270);
+    }
+
+    #[test]
+    fn custom_compact_size_preserves_expanded_bounds_and_widget_spacing(){
+        for placement in [Placement::Left,Placement::Center,Placement::Right]{
+            let layout=|size| Layout::sized(rect(20,48,1920,1080),144,100,placement,340,
+                &[Widget::Camera],size,Widget::default_height);
+            let original=layout((144,40));
+            let custom=layout((300,62));
+            assert_eq!((custom.closed.right-custom.closed.left,custom.closed.bottom),(450,93));
+            assert_eq!(custom.widgets[0].1.left-custom.closed.right,12);
+            assert_eq!(custom.widgets[0].1.bottom,60);
+            assert_eq!(custom.host.left+custom.open.left,original.host.left+original.open.left);
+            assert_eq!((custom.open.right-custom.open.left,custom.open.bottom),(1260,510));
+            let f=custom.sample(0.,0.,false,false);
+            assert!(contains(&f,f.body.left+225,92));
+            assert!(!contains(&f,f.body.left+225,93));
+        }
     }
 
     #[test]

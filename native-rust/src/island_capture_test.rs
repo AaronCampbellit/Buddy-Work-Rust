@@ -45,6 +45,9 @@ fn fixture_pixels(im:&RgbaImage)->usize {
 }
 unsafe fn create_app(folder:&Path,open:bool,widgets:&[island::Widget])->HWND {
     assert!(folder.join("state-v1.dpapi").is_file(),"missing synthetic fixture {}",folder.display());
+    create_window(folder,open,widgets)
+}
+unsafe fn create_window(folder:&Path,open:bool,widgets:&[island::Widget])->HWND{
     let name=wide(CLASS);let inst=GetModuleHandleW(null());
     let class=WNDCLASSW{lpfnWndProc:Some(window_proc),hInstance:inst,lpszClassName:name.as_ptr(),..Default::default()};
     RegisterClassW(&class);
@@ -55,7 +58,7 @@ unsafe fn create_app(folder:&Path,open:bool,widgets:&[island::Widget])->HWND {
     assert!(ui.read_error.is_none(),"fixture unreadable {:?}",ui.read_error);
     ui.expanded=open;ui.zoom=ui::slider::interface_scale(&ui);
     ui.apply_appearance();
-    let layout=island::Layout::sized(RECT{left:0,top:0,right:1920,bottom:1080},96,ui.zoom,island::Placement::Center,300,widgets,ui.compact_width(),island::Widget::default_height);
+    let layout=island::Layout::sized(RECT{left:0,top:0,right:1920,bottom:1080},96,ui.zoom,island::Placement::Center,300,widgets,ui.compact_size(),island::Widget::default_height);
     let host=layout.host;island::configure(layout,open);island::request(open,true);
     SetWindowPos(hwnd,null_mut(),host.left,host.top,host.right-host.left,host.bottom-host.top,SWP_NOZORDER|SWP_NOACTIVATE);
     island::apply_region(hwnd,&island::frame());
@@ -1531,4 +1534,153 @@ fn scroll_home_and_edit_note_lists() {
         close_app(h);
     });
     fs::remove_dir_all(fixtures).unwrap();
+}
+
+#[test]
+#[ignore="isolated Windows station with synthetic notes and appointments"]
+fn search_resume_calendar_and_quick_settings(){
+    let folder=env::temp_dir().join(format!("Buddy-session-test-{}-{}",std::process::id(),core::now()));
+    fs::create_dir_all(&folder).unwrap();
+    workspace::with_private_test_desktop(||unsafe{
+        let hwnd=create_window(&folder,true,&[]);
+        let capture=|name:&str,h:HWND,r:RECT|{
+            let pixels=render(h,r);
+            if let Some(dir)=env::var_os("BUDDY_UI_CAPTURE_DIR"){save(Path::new(&dir),name,&pixels);}
+            pixels
+        };
+        let control=|id|GetDlgItem(hwnd,id);
+        // A private, non-interactive window station can hide every ancestor.
+        // Check the style Buddy sets on each control, as print_children does.
+        let shown=|h|GetWindowLongW(h,GWL_STYLE)as u32&WS_VISIBLE;
+        with_ui(|u|{
+            core::set(u,"motion","on");
+            let more=format!("A green frog\n{}The GREEN FROG", "Another line\n".repeat(45));
+            core::set(u,"theme","light");u.apply_appearance();
+            u.records.insert(inline_images::offset_key("example"),vec![vec!["18".into()]]);
+            let notes=u.records.entry("notes".into()).or_default();
+            notes.push(["example","Sketch","Before the image. After the image.","0","1","","1","placeholder"].map(str::to_owned).to_vec());
+            notes.push(["one","Field notes",&more,"1","10","","10"].map(str::to_owned).to_vec());
+            notes.push(["two","Green frog","A pond and a green frog","0","11","","11"].map(str::to_owned).to_vec());
+            u.navigate("notes");
+        });
+        let search=control(186);
+        SetFocus(search);
+        SetWindowTextW(search,wide("green frog").as_ptr());
+        let count=||read_ui(|u|u.match_count()).unwrap();
+        let click=|id|{SendMessageW(control(id),BM_CLICK,0,0);};
+        assert_eq!(count(),"1 / 4");
+        let body=control(inline_images::NOTE_EDITOR as i32);
+        let original=read_ui(|u|u.records.clone()).unwrap();
+        let snapshot=capture("search",hwnd,island::frame().body);
+        assert!(snapshot.pixels().any(|p|p[0]>230 && p[1]>140 && p[1]<205 && p[2]<100),"active hit should be painted");
+        click(2809);assert_eq!(count(),"2 / 4");
+        assert!(SendMessageW(body,0xce,0,0)>0,"scroll to the last line");
+        click(2809);assert_eq!(count(),"3 / 4");
+        assert_eq!(read_ui(|u|u.active_note.clone()).unwrap().as_deref(),Some("two"));
+        click(2808);assert_eq!(count(),"2 / 4");
+        with_ui(|u|{u.select_row(1);u.run_action("select");});
+        assert_eq!(count(),"3 / 4");
+        click(2809);click(2809);assert_eq!(count(),"1 / 4");
+        click(2808);assert_eq!(count(),"4 / 4");
+        with_ui(|u|{
+            assert_eq!(u.records,original);
+            assert!(!u.dirty_note);
+            shell::expand(u,false);shell::expand(u,true);
+            assert_eq!(u.page,"notes");assert_eq!(u.match_count(),"4 / 4");
+            u.filter_notes("After the image".into()).unwrap();
+            assert_eq!(u.match_count(),"1 / 1");
+            u.filter_notes("nothing matches".into()).unwrap();
+            assert_eq!(u.match_count(),"0 / 0");
+            u.filter_notes(String::new()).unwrap();
+            let mut png=std::io::Cursor::new(Vec::new());
+            snapshot.write_to(&mut png,image::ImageFormat::Png).unwrap();
+            workspace::view_png(u,png.get_ref()).unwrap();
+        });
+        let child=control(3950);
+        let editor=read_ui(|u|u.markup.as_ref().unwrap().hwnd).unwrap();
+        capture("editor",hwnd,island::frame().body);
+        assert_eq!(child,editor,"the markup control ID resolves to the current editor");
+        assert_eq!(GetParent(child),hwnd);
+        assert_ne!(shown(child),0,"editor hidden");
+        let tool=GetDlgItem(child,105);
+        assert_ne!(shown(tool),0,"Text must be visible on first open");
+        let mut bounds=RECT::default();GetWindowRect(child,&mut bounds);
+        let mut copy=RECT::default();GetWindowRect(GetDlgItem(child,1),&mut copy);
+        assert!(copy.right<=bounds.right && copy.left>bounds.left+(bounds.right-bounds.left)/2);
+        SendMessageW(tool,BM_CLICK,0,0);
+        let px=|n:i32|read_ui(|u|(n as f32*u.monitor_dpi as f32/96.*u.zoom as f32/100.).round()as i32).unwrap();
+        let height=bounds.bottom-bounds.top-px(133);
+        let width=(bounds.right-bounds.left-2*px(14)).min(height*snapshot.width()as i32/snapshot.height()as i32);
+        let point=(px(14)+width-3)as isize|(((px(92)+height-4)as isize)<<16);
+        SendMessageW(child,WM_LBUTTONDOWN,0,point);
+        let draft=GetDlgItem(child,450);
+        assert_ne!(shown(draft),0);
+        SetWindowTextW(draft,wide("Draft label").as_ptr());
+        let mut box_rect=RECT::default();GetWindowRect(draft,&mut box_rect);
+        assert!(box_rect.left>=bounds.left && box_rect.right<=bounds.right && box_rect.bottom<=bounds.bottom-px(41));
+        with_ui(|u|{shell::pointer_at(u,true,true);shell::pointer_at(u,false,false);});
+        std::thread::sleep(std::time::Duration::from_millis(340));
+        with_ui(|u|{
+            shell::pointer_at(u,false,false);
+            assert!(!u.expanded);
+            assert_eq!(shown(child),0);
+            shell::expand(u,true);
+            assert_eq!(u.page,"markup");
+            assert_eq!(control(3950),child);
+            assert_ne!(shown(child),0);
+            assert_eq!(ui::window_text(draft,64),"Draft label");
+            SendMessageW(child,WM_COMMAND,441,0);
+            core::set(u,"retention","45");
+            shell::expand(u,false);
+            u.collapsed_at=Some(std::time::Instant::now()-std::time::Duration::from_secs(20));
+            shell::expand(u,true);assert_eq!(u.page,"markup");
+            shell::expand(u,false);
+            u.collapsed_at=Some(std::time::Instant::now()-std::time::Duration::from_secs(46));
+            shell::expand(u,true);assert_eq!(u.page,"home");
+            assert!(u.markup.is_none());
+            core::set(u,"retention","0");u.navigate("notes");shell::expand(u,false);shell::expand(u,true);
+            assert_eq!(u.page,"home");
+            assert_eq!(shown(control(174)),0);
+            core::set(u,"calendar","on");u.reorder_navigation();
+            u.navigate("calendar");u.calendar_tick();
+            u.sample_agenda();
+        });
+        assert_ne!(shown(control(174)),0);
+        assert_ne!(IsWindowEnabled(control(3985)),0);
+        capture("calendar",hwnd,island::frame().body);
+        with_ui(|u|{u.select_row(1);u.command(ui::LIST,LBN_SELCHANGE as u16);});
+        assert_eq!(IsWindowEnabled(control(3985)),0);
+        assert!(ui::window_text(control(3986),1024).contains("Bring sketches."));
+        click(3984);assert_eq!(shown(control(101)),0);
+        click(3984);assert_ne!(shown(control(101)),0);
+        with_ui(|u|{
+            u.navigate("settings");core::set(u,"calendar","off");u.reorder_navigation();
+            assert_eq!(shown(control(174)),0);
+            assert!(ui::window_text(control(3986),1024).is_empty());
+            core::set(u,"retention","15");core::set(u,"hide","45");
+            shell::context_menu(u,hwnd,60|(60<<16));
+        });
+        let grid=FindWindowW(windows_sys::w!("BuddyIslandQuickSettings"),null());
+        assert!(!grid.is_null());
+        let mut area=RECT::default();GetClientRect(grid,&mut area);
+        assert_eq!(area.right,area.bottom);
+        assert!(ui::window_text(GetDlgItem(grid,10),100).contains("Hide duration"));
+        capture("quick-settings",grid,area);
+        SendMessageW(grid,WM_CLOSE,0,0);
+        let content=control(3211);
+        let has_setting=|name:&str|!FindWindowExW(content,null_mut(),null(),wide(name).as_ptr()).is_null();
+        assert!(has_setting("Classic Outlook calendar") && has_setting("Capture 15 seconds"));
+        SendMessageW(GetDlgItem(control(3210),3202),BM_CLICK,0,0);
+        assert!(has_setting("Minimized width") && has_setting("Minimized height"));
+        capture("size-settings",hwnd,island::frame().body);
+        with_ui(|u|{
+            core::set(u,"compactWidth","260");core::set(u,"compactHeight","58");
+            shell::position(u);shell::expand(u,false);
+        });
+        let r=island::frame().body;
+        assert_eq!((r.right-r.left,r.bottom-r.top),(px(260),px(58)));
+        capture("minimized",hwnd,r);
+        close_app(hwnd);
+    });
+    fs::remove_dir_all(folder).unwrap();
 }

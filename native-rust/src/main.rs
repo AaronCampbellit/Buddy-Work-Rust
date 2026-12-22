@@ -385,6 +385,7 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         side_widgets::MESSAGE=>{with_ui(|u|side_widgets::command(u,wp));0},
         shell::COMMIT_PAGE=>{with_ui(shell::finish_navigation);0},
         ui::CAMERA_OPTIONS_READY=>{with_ui(|u|u.finish_input_picker());0},
+        workspace::markup::CLOSE=>{with_ui(|u|workspace::markup::close(u,wp as HWND));0},
         workspace::MARKUP_CHANGED=>{with_ui(|u|{u.refresh_clipboard_images();side_widgets::refresh_clipboard_image(u);});0},
         devices::OCR_DONE=>{with_ui(devices::finish_scan);0},
         WM_HSCROLL=>{with_ui(|u|{
@@ -395,9 +396,10 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         });0},
         WM_TIMER=>{
             with_ui(|u|match wp {
+                shell::TRAY_RETRY=>shell::tray(u,true),
                 shell::MOTION_TIMER=>shell::animate(u),
                 1=>{shell::visibility(u,true);if !u.paused && !u.locked{
-                    core::tick(u);u.finish_input_picker();devices::finish_scan(u);activity::tick(u);
+                    core::tick(u);u.calendar_tick();u.finish_input_picker();devices::finish_scan(u);activity::tick(u);
                     if !u.isolated{workspace::tick(u);}
                     shell::model_tick(u);
                 }},
@@ -478,6 +480,7 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         WM_ACTIVATE=>{if (wp as u16)as u32==WA_INACTIVE{with_ui(|u|shell::deactivated(u,lp as _));}DefWindowProcW(hwnd,msg,wp,lp)},
         WM_DPICHANGED|WM_DISPLAYCHANGE=>{with_ui(shell::position);0},
         WM_CONTEXTMENU=>{with_ui(|ui|shell::context_menu(ui,wp as HWND,lp));0},
+        m if m>=0xc000 && m==shell::taskbar_created()=>{with_ui(|u|shell::tray(u,true));0},
         shell::CALLBACK=>{if lp as u32==WM_RBUTTONUP{with_ui(shell::menu);}else if lp as u32==WM_LBUTTONUP{with_ui(|u|shell::expand(u,true));}else if lp as u32==NIN_BALLOONUSERCLICK{with_ui(|u|{if let Some(id)=u.due_note.clone(){u.active_note=Some(id);shell::expand(u,true);u.navigate("notes");}});}0},
         shell::REVEAL|WM_HOTKEY=>{with_ui(|u|shell::expand(u,if msg==shell::REVEAL{true}else{!u.expanded}));0},
         WM_DROPFILES=>{let h=wp as HDROP;let count=DragQueryFileW(h,0xffffffff,null_mut(),0).min(128);let mut paths=Vec::new();for i in 0..count{let n=DragQueryFileW(h,i,null_mut(),0);if n>32767{continue}let mut buffer=vec![0;n as usize+1];let len=DragQueryFileW(h,i,buffer.as_mut_ptr(),buffer.len() as _);if len>0{paths.push(PathBuf::from(OsString::from_wide(&buffer[..len as usize])));}}DragFinish(h);with_ui(|u|{if u.dirty_note{if let Err(reason)=core::save_note(u){u.status(&reason);return}}shell::expand(u,true);let message=workspace::drop_files(u,paths).unwrap_or_else(|e|e);u.status(&message);});0},
@@ -526,13 +529,15 @@ fn run()->Result<(),String>{unsafe{
     let mut ui=Ui::new(TypedWindow(hwnd),profile,isolated)?;SetWindowSubclass(ui.detail_box,Some(editor_proc),1,0);
     SetWindowSubclass(GetDlgItem(hwnd,ui::COMPACT as i32),Some(compact_proc),2,0);
     ui.reorder_navigation();ui.navigate("home");core::tick(&mut ui);shell::position(&mut ui);
-    if !isolated{WTSRegisterSessionNotification(hwnd,0);shell::tray(&ui,true);if RegisterHotKey(hwnd,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_SPACE as u32)==0{ui.status("Ctrl+Alt+Space is already in use. Open Buddy from its tray icon.");}devices::restore(&ui.profile);}
+    if !isolated{WTSRegisterSessionNotification(hwnd,0);shell::taskbar_created();shell::tray(&ui,true);if RegisterHotKey(hwnd,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_SPACE as u32)==0{ui.status("Ctrl+Alt+Space is already in use. Open Buddy from its tray icon.");}devices::restore(&ui.profile);}
     DragAcceptFiles(hwnd,1);SetTimer(hwnd,1,1000,None);if ui.expanded{SetTimer(hwnd,2,50,None);}
     WINDOW.with(|s|*s.borrow_mut()=Some(ui));ShowWindow(hwnd,SW_SHOWNOACTIVATE);
     let mut msg=MSG::default();
     while GetMessageW(&mut msg,null_mut(),0,0)>0{
         chrome::scroll::route_wheel(&mut msg);
         if chrome::edit_menu::delete_word(&msg){continue;}
+        if shell::quick::dialog(&msg){continue}
+        if workspace::markup::shortcut(hwnd,&msg){continue}
         if inline_images::editor_shortcut(&msg)||side_widgets::dialog(&msg){continue}
         if msg.message==WM_KEYDOWN && matches!(msg.wParam as u16,VK_TAB|VK_UP|VK_DOWN|VK_LEFT|VK_RIGHT){chrome::keyboard_navigation(true);}
         if matches!(msg.message,WM_LBUTTONDOWN|WM_RBUTTONDOWN){chrome::keyboard_navigation(false);}

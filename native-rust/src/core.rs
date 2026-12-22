@@ -15,6 +15,9 @@ pub(crate) const OPTIONS:&[(&str,&str,&str,&str)]=&[
     ("moduleOrder","Workspace order","","Ordered workspace IDs, separated by commas"),
     ("widgets","Compact widgets","on","on · off"),("pomWidget","Compact focus timer","auto","auto · on · off"),("watchWidget","Compact stopwatch","auto","auto · on · off"),("fullscreen","Hide in full screen","on","on · off"),
     ("exclude","Hide for applications","","Executable names separated by commas"),("hide","Temporary hide","5","Seconds from 1 to 600"),("retention","Remember open workspace","15","Seconds from 0 to 600"),
+    ("compactWidth","Minimized width","Auto","Enter 50–840 or Auto to fit the caption"),
+    ("compactHeight","Minimized height","40","Enter 24–160 (default 40)"),
+    ("calendar","Classic Outlook calendar","off","on · off"),
     ("autostart","Start at sign-in","off","on · off"),("motion","Reduced motion","off","on · off"),
     ("notificationPreview","Notification previews","on","on · off"),("notificationPrivacy","Notification privacy","title","full · title · icon"),
     ("notificationGrouping","Group notifications","on","on · off"),("notificationDuration","Preview duration","12","Seconds from 10 to 30")];
@@ -45,8 +48,14 @@ fn update_note_list(ui:&mut Ui,can_reuse_captions:bool){
     }
     let scroll_anchor=ui.note_scroll_anchor();
     let q=ui.search.to_lowercase();
-    let mut notes=ui.records.get("notes").into_iter().flatten().filter(|r|r.len()>=7).filter(|r|q.is_empty()||show(r,1).to_lowercase().contains(&q)||show(r,2).to_lowercase().contains(&q)).collect::<Vec<_>>();
-    notes.sort_by(|a,b|show(b,3).cmp(show(a,3)).then_with(||show(b,6).cmp(show(a,6))));
+    let mut found=ui.records.get("notes").into_iter().flatten().filter(|r|r.len()>=7).filter_map(|r|{
+        if q.is_empty(){return Some((r,0))}
+        let count=show(r,1).to_lowercase().matches(&q).count()+show(r,2).to_lowercase().matches(&q).count();
+        (count>0).then_some((r,count))
+    }).collect::<Vec<_>>();
+    found.sort_by(|(a,_),(b,_)|show(b,3).cmp(show(a,3)).then_with(||show(b,6).cmp(show(a,6))));
+    let (notes,counts):(Vec<_>,Vec<_>)=found.into_iter().unzip();
+    ui.note_counts=counts;
     // Focus loss commits the active RichEdit document before a tab click.
     // Preserve the live list (and its selected item and scroll position) when
     // saving a body edit changed neither row order nor accessible captions.
@@ -232,8 +241,8 @@ fn edit_note(ui:&mut Ui,key:&str)->Result<String,String>{
             while list.iter().any(|row|row.first()==Some(&id)){suffix+=1;id=format!("{t}-{suffix}");}
             ui.search.clear();ui.active_note=Some(id);ui.new_note=true;note_rows(ui);fill_note(ui);shell::focus(ui.input_box);Ok("Type a title and note.".into())},
         "save"=>{save_note(ui)?;Ok("Note saved.".into())},
-        "search"=>{if let Some(value)=shell::prompt(ui,"Search notes","Search title and body",&ui.search){ui.search=value;note_rows(ui);}Ok(format!("{} matching notes.",ui.note_ids.len()))},
-        "clear-search"=>{ui.search.clear();note_rows(ui);Ok(String::new())},
+        "search"=>{if let Some(value)=shell::prompt(ui,"Search notes","Search title and body",&ui.search){ui.filter_notes(value)?;}Ok(format!("{} matching notes.",ui.note_ids.len()))},
+        "clear-search"=>{ui.filter_notes(String::new())?;Ok(String::new())},
         "discard"=>{
             if ui.dirty_note && shell::confirm(ui,"Discard unsaved changes to this note?") {
                 discard_note(ui);
@@ -342,17 +351,37 @@ pub(crate) fn timer_action(ui:&mut Ui,key:&str)->Result<String,String>{
     }
     Ok("Widget updated.".into())
 }
+fn compact_dimension(key:&str,input:&str)->Result<String,String>{
+    let value=input.trim();
+    let width=key=="compactWidth";
+    if width && value.eq_ignore_ascii_case("auto"){return Ok("Auto".into())}
+    let (min,max)=if width{crate::island::WIDTH_RANGE}else{crate::island::HEIGHT_RANGE};
+    value.parse::<i32>().ok().filter(|n|(min..=max).contains(n)).map(|n|n.to_string())
+        .ok_or_else(||format!("Enter a value from {min} to {max}{}.",if width{" or Auto"}else{""}))
+}
+#[test]
+fn minimized_dimensions_accept_independent_values(){
+    assert_eq!(compact_dimension("compactWidth"," auto ").unwrap(),"Auto");
+    assert_eq!(compact_dimension("compactHeight"," 32 ").unwrap(),"32");
+    assert_eq!(compact_dimension("compactWidth","300").unwrap(),"300");
+    assert!(compact_dimension("compactHeight","0").is_err());
+    assert!(compact_dimension("compactHeight","300").is_err());
+    assert!(compact_dimension("compactWidth","841").is_err());
+}
 fn settings_rows(ui:&Ui){ui.set_rows(&OPTIONS.iter().map(|&(k,n,d,_)|format!("{}    {}",n,setting(ui,k,d))).collect::<Vec<_>>())}
 fn settings(ui:&mut Ui,key:&str)->Result<String,String>{
     if key=="compact"{shell::expand(ui,false);return Ok(String::new())}
     if key=="hide"{shell::hide_temporarily(ui);return Ok(String::new())}
-    if key=="defaults"{if !shell::confirm(ui,"Reset Buddy’s appearance, island, notification and startup settings?"){return Ok(String::new())}if !ui.isolated{shell::autostart(ui,false)?;}for &(k,_,_,_) in OPTIONS{if let Some(s)=ui.records.get_mut("settings"){s.retain(|r|show(r,0)!=k);}}ui.save()?;ui.reorder_navigation();shell::position(ui);settings_rows(ui);return Ok("Settings reset.".into())}
+    if key=="defaults"{if !shell::confirm(ui,"Reset Buddy’s appearance, island, notification and startup settings?"){return Ok(String::new())}if !ui.isolated{shell::autostart(ui,false)?;}for &(k,_,_,_) in OPTIONS{if let Some(s)=ui.records.get_mut("settings"){s.retain(|r|show(r,0)!=k);}}ui.save()?;ui.clear_calendar();ui.reorder_navigation();shell::position(ui);settings_rows(ui);return Ok("Settings reset.".into())}
     if key=="display"{let monitors=shell::screens();if monitors.is_empty(){return Err("No attached display was reported.".into())}let old=setting(ui,"display","primary");let i=monitors.iter().position(|m|m.0==old).map(|i|(i+1)%monitors.len()).unwrap_or(0);shell::remember_display(ui,&monitors[i].0);shell::position(ui);settings_rows(ui);ui.save()?;return Ok("Display changed.".into())}
     let n=ui.selected().unwrap_or(0);let &(k,name,default,format)=OPTIONS.get(n).ok_or("Select a setting.")?;
     if key=="select"{ui.set_input(setting(ui,k,default));ui.set_detail(&format!("{}\r\n{}",name,format));return Ok(String::new())}
     let old=setting(ui,k,default);
     let mut val=if key=="cycle" && format.contains(" · "){let v=format.split(" · ").collect::<Vec<_>>();v[(v.iter().position(|x|*x==old).unwrap_or(0)+1)%v.len()].to_string()}else{ui.input()};
     if format.contains(" · ")&&!format.split(" · ").any(|s|s==val){return Err(format!("Choose one of {}",format))}
+    if matches!(k,"compactWidth"|"compactHeight"){
+        val=compact_dimension(k,&val)?;
+    }
     if matches!(k,"scale"|"hide"|"retention"|"notificationDuration"){
         let (min,max)=match k{"scale"=>(75,175),"hide"=>(1,600),"retention"=>(0,600),_=>(10,30)};
         let value=val.parse::<i32>().ok().filter(|v|(min..=max).contains(v))
@@ -366,7 +395,7 @@ fn settings(ui:&mut Ui,key:&str)->Result<String,String>{
     }
     if val.chars().count()>if k=="exclude"||k=="moduleOrder"{2048}else{80}{return Err("This setting is too long.".into())}
     if k=="autostart"{shell::autostart(ui,val=="on")?;}
-    if k=="display"{shell::remember_display(ui,&val);}else{set(ui,k,&val);}if k=="moduleOrder"{ui.reorder_navigation();}shell::position(ui);settings_rows(ui);ui.select_row(n);ui.set_input(&val);ui.save()?;Ok("Setting saved.".into())
+    if k=="display"{shell::remember_display(ui,&val);}else{set(ui,k,&val);}if k=="calendar" && val=="off"{ui.clear_calendar();}if matches!(k,"calendar"|"moduleOrder"){ui.reorder_navigation();}shell::position(ui);settings_rows(ui);ui.select_row(n);ui.set_input(&val);ui.save()?;Ok("Setting saved.".into())
 }
 pub fn render(ui:&mut Ui,page:&str)->String{match page{
     "notes"=>{

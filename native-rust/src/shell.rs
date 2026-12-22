@@ -1,3 +1,4 @@
+pub(crate) mod quick;
 use crate::{core,devices,island,side_widgets,ui::wide,Ui};
 use std::cell::RefCell;
 use std::{ptr::{null,null_mut},time::{Duration,Instant}};
@@ -91,7 +92,7 @@ struct Interaction {
     shortcut_point:Option<(i32,i32)>,
     drag:Option<(i32,i32)>,
     resized_height:Option<i32>,
-    last_compact_width:i32,
+    last_compact_size:(i32,i32),
     last_widgets:Vec<island::Widget>,
 }
 thread_local! {static INTERACTION:RefCell<Interaction>=RefCell::new(Interaction::default());}
@@ -132,15 +133,17 @@ pub fn position(ui:&mut Ui){
     };
     let height=INTERACTION.with(|i|i.borrow().resized_height)
         .unwrap_or_else(||core::setting(ui,"expandedHeight","300").parse().unwrap_or(300));
+    // Give the canvas working room without changing the saved island height.
+    let height=if ui.markup.is_some(){height.max(480)}else{height};
     let widgets=widget_list(ui);
     ui.apply_appearance();
-    let compact_width=ui.compact_width();
-    let layout=island::Layout::sized(work,x_dpi,ui.zoom,placement,height,&widgets,compact_width,|w|
+    let compact_size=ui.compact_size();
+    let layout=island::Layout::sized(work,x_dpi,ui.zoom,placement,height,&widgets,compact_size,|w|
         side_widgets::widget_height(ui,w));
     let host=layout.host;
     island::configure(layout,ui.expanded);
     ui.compact_label();
-    INTERACTION.with(|i|{let mut state=i.borrow_mut();state.last_widgets=widgets;state.last_compact_width=compact_width;});
+    INTERACTION.with(|i|{let mut state=i.borrow_mut();state.last_widgets=widgets;state.last_compact_size=compact_size;});
     unsafe{
         let mut old=RECT::default();GetWindowRect(ui.hwnd.0,&mut old);
         if !island::same_rect(old,host){SetWindowPos(ui.hwnd.0,HWND_TOPMOST,host.left,host.top,host.right-host.left,
@@ -265,10 +268,15 @@ fn change(ui:&mut Ui,open:bool,explicit:bool){
     ui.expanded=open;ui.opened_by_hover=open && !explicit;
     ui.hidden_until=None;ui.suppressed=false;
     INTERACTION.with(|i|{let mut i=i.borrow_mut();i.left_at=None;if opening{i.pointer_seen=i.inside_union || !explicit || {let mut p=POINT::default();unsafe{GetCursorPos(&mut p)!=0 && belongs_to_island(ui.hwnd.0,WindowFromPoint(p))}};}if !open{i.pointer_seen=false;i.side_open_hold=false;}});
-    if opening && ui.pending_widget_note.is_none(){
-        let restore_home=ui.collapsed_at.is_some_and(|t|t.elapsed()>=Duration::from_secs(core::setting(ui,"retention","15").parse().unwrap_or(15)));
-        if restore_home{ui.navigate("home");}
-        if !ui.isolated && !ui.paused && ui.page=="home"{let _=crate::workspace::open_fresh(ui);}
+    if opening {
+        let elapsed=ui.collapsed_at.take().map(|t|t.elapsed());
+        if ui.pending_widget_note.is_none() {
+            let seconds=core::setting(ui,"retention","15").parse::<u64>().unwrap_or(15).min(600);
+            let resume=elapsed.is_some_and(|duration|duration<Duration::from_secs(seconds));
+            if elapsed.is_some() && !resume {ui.navigate("home");}
+            // A clipboard capture must not replace the workspace being resumed.
+            if !resume && !ui.isolated && !ui.paused && ui.page=="home"{let _=crate::workspace::open_fresh(ui);}
+        }
     }
     FIRST_NOTE.set(false);
     island::request(open,reduce_motion(ui));
@@ -306,8 +314,8 @@ pub fn expand_from_side(ui:&mut Ui){
 }
 pub fn model_tick(ui:&mut Ui){
     let widgets=widget_list(ui);
-    let width=ui.compact_width();
-    if INTERACTION.with(|i|{let i=i.borrow();i.last_widgets!=widgets || i.last_compact_width!=width}){position(ui);}
+    let size=ui.compact_size();
+    if INTERACTION.with(|i|{let i=i.borrow();i.last_widgets!=widgets || i.last_compact_size!=size}){position(ui);}
     else{side_widgets::sync(ui);}
 }
 pub fn step_height(ui:&mut Ui,dips:i32){
@@ -356,11 +364,30 @@ pub fn autostart(ui:&Ui,enabled:bool)->Result<(),String>{
     }
 }
 fn tray_data(ui:&Ui)->NOTIFYICONDATAW{let mut n=NOTIFYICONDATAW::default();n.cbSize=std::mem::size_of_val(&n) as u32;n.hWnd=ui.hwnd.0;n.uID=1;n}
-pub fn tray(ui:&Ui,create:bool){if ui.isolated{return}let mut n=tray_data(ui);unsafe{
-    if create{n.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP;n.uCallbackMessage=CALLBACK;
-        n.hIcon=LoadIconW(GetModuleHandleW(null()),101usize as _);if n.hIcon.is_null(){n.hIcon=LoadIconW(null_mut(),IDI_APPLICATION);}
-        let tip=wide("Buddy");n.szTip[..tip.len()].copy_from_slice(&tip);Shell_NotifyIconW(NIM_ADD,&n);}else{Shell_NotifyIconW(NIM_DELETE,&n);}
-}}
+pub const TRAY_RETRY:usize=11;
+pub fn taskbar_created()->u32{
+    static MESSAGE:std::sync::OnceLock<u32>=std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(||unsafe{RegisterWindowMessageW(windows_sys::w!("TaskbarCreated"))})
+}
+pub fn tray(ui:&Ui,create:bool){
+    if ui.isolated{return}
+    let mut n=tray_data(ui);
+    unsafe{
+        KillTimer(ui.hwnd.0,TRAY_RETRY);
+        if !create {Shell_NotifyIconW(NIM_DELETE,&n);return}
+        n.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP;
+        n.uCallbackMessage=CALLBACK;
+        n.hIcon=LoadIconW(GetModuleHandleW(null()),101usize as _);
+        if n.hIcon.is_null(){n.hIcon=LoadIconW(null_mut(),IDI_APPLICATION);}
+        let tip=wide("Buddy");
+        n.szTip[..tip.len()].copy_from_slice(&tip);
+        // Explorer can be starting at sign-in or rebuilding the notification area.
+        // A duplicate add after a taskbar recreation can also mean it survived.
+        if Shell_NotifyIconW(NIM_ADD,&n)==0 && Shell_NotifyIconW(NIM_MODIFY,&n)==0{
+            SetTimer(ui.hwnd.0,TRAY_RETRY,3000,None);
+        }
+    }
+}
 pub fn balloon(ui:&Ui,title:&str,body:&str){if ui.isolated{return}let mut n=tray_data(ui);n.uFlags=NIF_INFO;n.dwInfoFlags=NIIF_INFO;
     for (slot,ch) in n.szInfoTitle.iter_mut().take(63).zip(title.encode_utf16()){*slot=ch;}for (slot,ch) in n.szInfo.iter_mut().take(255).zip(body.encode_utf16()){*slot=ch;}unsafe{Shell_NotifyIconW(NIM_MODIFY,&n);}}
 pub fn menu(ui:&mut Ui){
@@ -386,7 +413,7 @@ pub fn context_menu(ui:&mut Ui, target:HWND, position:isize){
             point
         }
     }};
-    show_menu(ui,point);
+    quick::show(ui,point);
 }
 
 fn show_menu(ui:&mut Ui,mouse:POINT){unsafe{
@@ -400,6 +427,7 @@ fn show_menu(ui:&mut Ui,mouse:POINT){unsafe{
         let pages = CreatePopupMenu();
         if !pages.is_null() {
             for (index, &(page, label)) in crate::ui::PAGES.iter().enumerate() {
+                if page=="calendar" && !ui.calendar_enabled(){continue}
                 let checked = if ui.expanded && ui.page == page { MF_CHECKED } else { 0 };
                 AppendMenuW(pages, MF_STRING | checked, FIRST_WORKSPACE as usize + index, wide(label).as_ptr());
             }
@@ -483,8 +511,7 @@ fn focus_blocks(ui:&Ui)->bool{unsafe{
     let active=if foreground.is_null(){GetActiveWindow()}else{foreground};
     if active.is_null(){return false}
     if active!=ui.hwnd.0 {
-        // File/confirmation/date pickers and Studio/markup windows are owned by
-        // Buddy, including windows on its dedicated editor thread.
+        // Keep owned dialogs open while their controls have focus.
         let mut pid=0;GetWindowThreadProcessId(active,&mut pid);
         return pid==GetCurrentProcessId() && IsWindowVisible(active)!=0 && GetAncestor(active,GA_ROOTOWNER)==ui.hwnd.0;
     }
@@ -528,7 +555,7 @@ pub fn deactivated(ui:&Ui,next:HWND){
     let mut pid=0;
     if !next.is_null(){unsafe{GetWindowThreadProcessId(next,&mut pid);}}
     if pid!=unsafe{GetCurrentProcessId()}{
-        INTERACTION.with(|i|{let mut i=i.borrow_mut();i.pointer_seen=true;i.left_at=Some(Instant::now());});
+        INTERACTION.with(|i|{let mut i=i.borrow_mut();i.side_open_hold=false;i.pointer_seen=true;i.left_at=Some(Instant::now());});
     }
 }
 fn belongs_to_island(island:HWND,hit:HWND)->bool{unsafe{

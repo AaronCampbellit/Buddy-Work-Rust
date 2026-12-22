@@ -8,6 +8,9 @@ fn main() {
         return;
     }
 
+    println!("cargo:rerun-if-changed=src");
+    let built = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    println!("cargo:rustc-env=BUDDY_BUILD_SECONDS={}", built.as_secs());
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let version = env!("CARGO_PKG_VERSION");
     let (base, revision) = version.split_once("-beta.").unwrap_or((version, "65535"));

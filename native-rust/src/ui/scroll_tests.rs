@@ -304,7 +304,8 @@ fn settings_capture_feedback_and_theme_swatches_survive_page_changes(){
         with_ui(|u|u.navigate("settings"));
         let sections=GetDlgItem(hwnd,3210);
         let pane=GetDlgItem(hwnd,3211);
-        let capture=GetDlgItem(pane,3245);
+        let capture=FindWindowExW(pane,null_mut(),windows_sys::w!("BUTTON"),windows_sys::w!("Capture 15 seconds"));
+        assert!(!capture.is_null());
         let click=|control|{SendMessageW(control,BM_CLICK,0,0);};
         click(capture);
         assert_eq!(IsWindowEnabled(capture),0);

@@ -1,9 +1,11 @@
 mod bitmap;
 mod files;
-mod markup;
+pub(crate) mod markup;
 pub(crate) const MARKUP_CHANGED:u32=windows_sys::Win32::UI::WindowsAndMessaging::WM_APP+84;
 mod platform;
 pub(crate) use platform::formatted_clipboard;
+pub(crate) fn downloads_dir()->Option<PathBuf>{platform::downloads()}
+pub(crate) fn reveal_download(path:&Path)->Result<(),String>{platform::reveal(path)}
 use crate::Ui;
 use bitmap::{Bitmap,MAX_IMAGE};
 use sha2::{Digest,Sha256};
@@ -436,7 +438,7 @@ fn run_action(ui:&mut Ui,page:&str,action:&str,card:Option<usize>,visible_page:&
             return Ok("Done.".into());}
         _=>return Err("Workspace action is unavailable.".into())
     };
-    render(ui,visible_page);Ok(message)
+    if ui.page==visible_page {render(ui,visible_page);}Ok(message)
 }
 pub fn drop_files(ui:&mut Ui,paths:Vec<PathBuf>)->Result<String,String>{
     if ui.page=="ocr" {

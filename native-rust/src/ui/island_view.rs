@@ -7,7 +7,7 @@ pub(super) const HEAD:u16=180;
 pub(super) const COLLAPSE:u16=184;
 pub(super) const HOME_PICK:u16=185;
 pub(super) const SEARCH:u16=186;
-pub(super) const TABS:[(&str,&str,Icon);4]=[("home","Home",Icon::Home),("quick","Quick Access",Icon::Quick),("clipboard","Clipboard",Icon::Clipboard),("notes","Notes",Icon::Note)];
+pub(super) const TABS:[(&str,&str,Icon);5]=[("home","Home",Icon::Home),("quick","Quick Access",Icon::Quick),("clipboard","Clipboard",Icon::Clipboard),("notes","Notes",Icon::Note),("calendar","Calendar",Icon::Calendar)];
 pub(super) const HEADER:[(&str,&str,Icon);4]=[("notifications","Recent notifications",Icon::Bell),("widgets","Widgets",Icon::Widgets),("audio","Devices",Icon::Devices),("settings","Settings",Icon::Settings)];
 const CENTER:u32=DT_CENTER|DT_VCENTER|DT_SINGLELINE;
 const LEFT:u32=DT_LEFT|DT_VCENTER|DT_SINGLELINE;
@@ -221,11 +221,13 @@ impl Ui {
         let p=|n|self.px(n);
         let w=content.right-content.left;
         let gap=p(4);
-        let tw=((w-p(60)-3*gap)/4).min(p(154));
-        let start=content.left+(w-(tw*4+gap*3))/2;
+        let count=if self.calendar_enabled(){5}else{4};
+        let tw=((w-p(60)-(count-1)*gap)/count).min(p(154));
+        let start=content.left+(w-(tw*count+gap*(count-1)))/2;
         let mut slots=Vec::with_capacity(5);
         let configured=core::setting(self,"moduleOrder","");
         for key in configured.split(',').map(str::trim).chain(TABS.iter().map(|t|t.0)){
+            if key=="calendar" && count==4{continue}
             if let Some(i)=TABS.iter().position(|t|t.0==key){
                 if !slots.iter().any(|&(h,_)|h==self.tabs[i]){
                     let x=start+slots.len() as i32*(tw+gap);
@@ -323,7 +325,7 @@ impl Ui {
         let w=content.right-content.left;let h=content.bottom-content.top;
         let open=self.expanded || frame.animating;
         let home=open && self.page=="home";let notes=open && self.page=="notes";
-        let custom=workspaces_page::handles(self.page) || editor_views::handles(self.page) || matches!(self.page,"media"|"widgets"|"settings"|"diagnostics"|"audio"|"camera"|"studio"|"notifications");
+        let custom=self.page=="calendar" || workspaces_page::handles(self.page) || editor_views::handles(self.page) || matches!(self.page,"media"|"widgets"|"settings"|"diagnostics"|"audio"|"camera"|"studio"|"notifications");
         let utility=open && !home && !notes && !custom;
         let batch=ChildLayout::new(frame.animating);
         let place=|handle:Handle,on:bool,x:i32,y:i32,w:i32,h:i32|{
@@ -335,6 +337,7 @@ impl Ui {
         self.layout_motion_header();
         let inner=w-p(60);
         let navigation=self.navigation_slots(content);
+        if !self.calendar_enabled(){show(self.tabs[4],false);}
         for &(child,r) in &navigation{
             batch.place(child,open,r.left,r.top,r.right-r.left,r.bottom-r.top);
         }
@@ -376,7 +379,11 @@ impl Ui {
         batch.apply();
         self.layout_notes(notes,content);
         self.layout_workspaces(open && workspaces_page::handles(self.page),widget_bounds);
-        self.layout_editors(open && editor_views::handles(self.page),widget_bounds);
+        self.layout_editors(open && self.markup.is_none() && editor_views::handles(self.page),widget_bounds);
+        if let Some(editor)=&self.markup {
+            editor.layout(open,widget_bounds,self.scale(),self.appearance);
+        }
+        self.layout_calendar(open && self.page=="calendar",widget_bounds);
         self.layout_diagnostics(open && self.page=="diagnostics",widget_bounds);
         self.layout_preferences(open && self.page=="settings",widget_bounds);
         let issue=self.read_error.is_some() || unsafe{!GetPropW(self.notice,wide("BuddyIssue").as_ptr()).is_null()};
@@ -396,8 +403,10 @@ impl Ui {
                 focus_order.extend(navigation.iter().map(|&(h,_)|h).filter(|&h|h!=self.collapse));
                 match self.page {
                     "home"=>{focus_order.push(self.home_pick);if let Some(view)=self.home_note_view(){focus_order.push(view.editor);}focus_order.push(self.buttons[0]);focus_order.extend(self.home_media_tabs());}
+                    "calendar"=>{focus_order.extend(self.calendar_controls()[..6].iter().copied());focus_order.extend([self.list,self.calendar_controls()[6]]);}
                     "media"=>focus_order.extend(self.home_media_tabs()),
                     "notes"=>{focus_order.extend(self.note_tab_stops());}
+                    "markup" if self.markup.is_some()=>focus_order.push(self.markup.as_ref().unwrap().hwnd),
                     page if editor_views::handles(page)=>focus_order.extend(self.editor_tab_stops()),
                     "diagnostics"=>focus_order.push(unsafe{GetDlgItem(self.hwnd.0,diagnostics::PANE as i32)}),
                     "settings"=>focus_order.extend(self.preference_tab_stops()),
@@ -448,13 +457,18 @@ impl Ui {
         if let Some(preview)=activity::compact_preview().or_else(||core::due_title(self).map(|s|format!("Reminder · {s}"))){parts.push(preview);}
         parts.join("   ·   ")
     }
-    pub(crate) fn compact_width(&self)->i32 {
+    fn compact_height(&self)->i32{
+        core::setting(self,"compactHeight","40").parse().unwrap_or(40)
+    }
+    pub(crate) fn compact_size(&self)->(i32,i32) {
+        let height=self.compact_height();
+        if let Ok(width)=core::setting(self,"compactWidth","Auto").parse(){return (width,height)}
         let caption=self.compact_caption();
         unsafe {
             let dc=GetDC(self.hwnd.0);
             let pixels=chrome::label_width(dc,&caption,self.fonts[4],self.appearance.2);
             ReleaseDC(self.hwnd.0,dc);
-            (pixels as f32/self.scale()).ceil() as i32+32
+            ((pixels as f32/self.scale()).ceil() as i32+32,height)
         }
     }
     fn header_text(&self)->HeaderText {
@@ -502,7 +516,8 @@ impl Ui {
         if frame.body_alpha>0.0{panel(dc,box_at((w-p(44))/2,h-p(8),p(44),p(3)),p(2),grip,grip);}
         let HeaderText{center,status:left_status}=self.header_text();
         let progress=frame.header_progress.clamp(0.,1.);
-        let header_height=p(39+(7.0*progress).round() as i32);
+        let compact=self.compact_height().clamp(crate::island::HEIGHT_RANGE.0,crate::island::HEIGHT_RANGE.1);
+        let header_height=p((compact as f32+(46-compact)as f32*progress).round()as i32);
         let header_font=[4,5,6,7,2][(4.0*progress).round() as usize];
         if frame.animating && progress<0.5 {
             text(dc,box_at(p(12),0,w-p(24),header_height),&self.compact_caption(),self.fonts[4],ink,CENTER);
@@ -528,8 +543,9 @@ impl Ui {
             panel(dc,self.home_note_panel(r),p(10),field,edge);
             self.paint_home_media(dc,box_at(p(30),top,inner,bottom-top));
         } else if self.page=="media" { self.paint_home_media(dc,box_at(p(30),top,inner,bottom-top)); }
+        else if self.page=="calendar"{self.paint_calendar(dc,box_at(p(30),top,inner,bottom-top));}
         else if self.page=="notes" { self.paint_notes(dc,r); }
-        else if editor_views::handles(self.page){self.paint_editors(dc,box_at(p(30),top,inner,bottom-top));}
+        else if self.markup.is_none() && editor_views::handles(self.page){self.paint_editors(dc,box_at(p(30),top,inner,bottom-top));}
         else if self.page=="settings" { self.paint_preferences(dc,box_at(p(30),top,inner,bottom-top)); }
         else if matches!(self.page,"audio"|"camera"|"studio"|"notifications"){self.paint_device_view(dc,box_at(p(30),top,inner,bottom-top));}
 
@@ -565,6 +581,7 @@ impl Ui {
                 let thumb=windows::Win32::Foundation::RECT{left:at,top:r.top+p(3),right:at+p(46),bottom:r.bottom-p(3)};
                 if inline_images::clipboard_thumb(self,i,windows::Win32::Graphics::Gdi::HDC(dc),thumb){at+=p(52);}
             }
+            if self.page=="calendar"{self.calendar_row(dc,inset(r,p(4)),i);return true}
             let mut name=String::new();
             unsafe{
                 let n=SendMessageW(self.list,LB_GETTEXTLEN,i,0);
@@ -607,10 +624,11 @@ impl Ui {
         }else if id==COMPACT{
             // The window region clips this fill to the compact island's rounded corners.
             fill(dc,r,bg);
-            text(dc,inset(r,p(8)),&self.compact_caption(),self.fonts[4],ink,CENTER);
+            let caption=RECT{left:r.left+p(8),right:r.right-p(8),..r};
+            text(dc,caption,&self.compact_caption(),self.fonts[4],ink,CENTER);
             if focus{let mut ring=inset(r,p(5));unsafe{DrawFocusRect(dc,&mut ring);}}
             return true
-        }else if (diagnostics::CAPTURE..=diagnostics::DOWNLOAD).contains(&id){
+        }else if (calendar::FIRST..=calendar::LAST).contains(&id)||(diagnostics::CAPTURE..=diagnostics::DOWNLOAD).contains(&id){
             face=control;line=edge;
             if di.itemState&windows_sys::Win32::UI::Controls::ODS_DISABLED!=0 {color=muted;face=bg;}
         }else if id==HOME_PICK{
@@ -641,7 +659,7 @@ impl Ui {
         }else{return false}
         if hot && face!=bg {face=mix(face,ink,12);}
         if focus{line=accent;}
-        let selected_navigation=(TAB..TAB+4).contains(&id) && TABS[(id-TAB) as usize].0==self.current_tab()
+        let selected_navigation=(TAB..TAB+TABS.len()as u16).contains(&id) && TABS[(id-TAB) as usize].0==self.current_tab()
             || (HEAD..HEAD+4).contains(&id) && HEADER[(id-HEAD) as usize].0==self.current_header_page();
         if selected_navigation{
             if let Some((selected,selected_ink))=chrome::scroll::selection_colors(){

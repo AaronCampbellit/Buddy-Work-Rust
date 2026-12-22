@@ -10,9 +10,9 @@ const ACCESS:u16=3207;
 const ROW:u16=3240;
 const CATEGORIES:[(&str,Icon);6]=[("General",Icon::Settings),("Appearance",Icon::Palette),("Island",Icon::PanelTop),("Notifications",Icon::Bell),("AI Rewrite",Icon::Widgets),("Saved files",Icon::Widgets)];
 type SettingRow=(&'static str,&'static str,&'static str);
-const GENERAL:&[SettingRow]=&[("heading","General",""),("autostart","Launch at login",""),("space","",""),("heading","Performance diagnostics",""),("description","Capture 15 seconds of process CPU, memory and handle counts. The report stays on this device.",""),("capture","On-demand local capture","Capture 15 seconds"),("reports","Saved reports","Open reports folder"),("heading","Application updates",""),("update","Check GitHub for a new version","Check now"),("space","",""),("download","Available release","Open download")];
+const GENERAL:&[SettingRow]=&[("heading","General",""),("autostart","Launch at login",""),("calendar","Classic Outlook calendar",""),("space","",""),("heading","Performance diagnostics",""),("description","Capture 15 seconds of process CPU, memory and handle counts. The report stays on this device.",""),("capture","On-demand local capture","Capture 15 seconds"),("reports","Saved reports","Open reports folder"),("heading","Application updates",""),("update","Check GitHub for a new version","Check now"),("space","",""),("download","Available release","Open download")];
 const APPEARANCE:&[SettingRow]=&[("heading","Appearance",""),("heading","Custom colors",""),("customAccent","Accent",""),("customMain","Main background",""),("customField","Secondary background",""),("customTextColor","Text",""),("moduleOrder","Tab order",""),("theme","Theme",""),("accent","Color theme",""),("scale","Interface scale",""),("motion","Reduced motion","")];
-const ISLAND:&[SettingRow]=&[("heading","Island",""),("display","Display",""),("position","Placement",""),("open","Opening mode",""),("retention","Remember last page",""),("center","Center display",""),("custom","Custom center text",""),("widgets","Show side widgets",""),("pomWidget","Pomodoro widget",""),("watchWidget","Stopwatch widget",""),("fullscreen","Hide in fullscreen",""),("exclude","Hide for applications",""),("hide","Temporary hide duration","")];
+const ISLAND:&[SettingRow]=&[("heading","Island",""),("compactWidth","Minimized width",""),("compactHeight","Minimized height",""),("display","Display",""),("position","Placement",""),("open","Opening mode",""),("retention","Remember last page",""),("center","Center display",""),("custom","Custom center text",""),("widgets","Show side widgets",""),("pomWidget","Pomodoro widget",""),("watchWidget","Stopwatch widget",""),("fullscreen","Hide in fullscreen",""),("exclude","Hide for applications",""),("hide","Temporary hide duration","")];
 const NOTIFICATIONS:&[SettingRow]=&[("heading","Notifications",""),("notificationPreview","Show previews",""),("notificationPrivacy","Privacy",""),("notificationGrouping","Group by application",""),("notificationDuration","Preview duration","")];
 const REWRITE:&[SettingRow]=&[("heading","AI Rewrite",""),("description","Use your locally installed Codex CLI for selected text.",""),("login","Codex connection","Sign in"),("status","Connection status","Check sign-in"),("rewrite","Rewrite preferences","Open AI Rewrite")];
 const FILES:&[SettingRow]=&[("heading","Saved files",""),("store","Saved copies","Open folder"),("relocate","Storage location","Change folder"),("files","File shelf","Open file shelf")];
@@ -65,9 +65,8 @@ impl Ui{
         let (capture_message,capturing)=activity::capture_feedback();
         let selected=v.feedback_row.get().filter(|(group,_)|*group==v.category.get()).map(|row|row.1);
         let message=match selected.and_then(|i|v.section().get(i)).map(|row|row.0){
-            Some("update")=>update_message,
+            Some("update"|"download")=>update_message,
             Some("login"|"status")=>activity::rewrite_feedback(),
-            Some("download")=>window_text(self.notice,4096),
             _=>String::new(),
         };
         let feedback_row=selected.filter(|_|!message.trim().is_empty());
@@ -100,9 +99,9 @@ impl Ui{
             unsafe{SendMessageW(v.labels[i],WM_SETFONT,font as _,0);}
             if key!="space"{v.content.place(self,v.labels[i],0,y+if plain{0}else{4},if plain{w-8}else{w-right-18},ht-2);}else{show(v.labels[i],false)}
             if plain{show(v.values[i],false)}else{
-                let label=if boolean{title}else if value.is_empty(){"Choose…"}else{value};
+                let label=if key=="download"{activity::download_caption()}else if boolean{title}else if value.is_empty(){"Choose…"}else{value};
                 caption(v.values[i],label);
-                unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(v.values[i],((key!="download" || download.is_some()) && (key!="capture" || !capturing)) as _);}
+                unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(v.values[i],((key!="update" || !activity::checking_for_update()) && (key!="download" || download.is_some()) && (key!="capture" || !capturing)) as _);}
                 v.content.place(self,v.values[i],w-right-8,y+1,right,30);
             }y+=ht;
             for (row,handle,text,height) in [(capture_row,v.capture_feedback,&capture_message,capture_height),(feedback_row,v.feedback,&message,feedback_height)]{

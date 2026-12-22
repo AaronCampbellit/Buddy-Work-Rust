@@ -20,6 +20,8 @@ const ROW_DELETE: u16 = 2804;
 const AUTOSAVE: u16 = 2805;
 const LIST_MENU: u16 = 2806;
 const WIDGET: u16 = 2807;
+const PREVIOUS:u16=2808;
+const NEXT:u16=2809;
 const FORMAT_FIRST: u16 = 2810;
 use inline_images::formatting::TOOLS;
 const ROW_HEIGHT: i32 = 61;
@@ -55,6 +57,7 @@ pub(crate) fn note_date(stamp: &str) -> String {
 
 pub(super) struct NoteControls {
     tools: [Handle; TOOLS.len()],
+    previous:Handle, next:Handle,
     widget: Handle,
     close: Handle,
     schedule: Handle,
@@ -112,7 +115,7 @@ impl Ui {
         let sidebar = RECT { right: area.left+side_width, ..area };
         let add = rect(sidebar.right-p(40), area.top, p(30), p(29));
         let search = RECT { right: add.left-p(6), bottom: area.top+p(29), ..area };
-        let list = RECT { top: area.top+p(35), right: sidebar.right-p(10), ..sidebar };
+        let list = RECT { top: area.top+p(if self.search.is_empty(){35}else{63}), right: sidebar.right-p(10), ..sidebar };
         let detail = RECT { left: sidebar.right+p(11), top: area.top+p(6), ..area };
         let close = rect(detail.right-p(27), detail.top, p(27), p(25));
         let remove = self.edited_row().is_some_and(|r| !r[5].is_empty());
@@ -156,6 +159,7 @@ impl Ui {
         let stamp=self.note_stamp();
         let list_was_empty=self.note_ids.is_empty();
         if let Err(e)=core::save_note(self){self.error(&e);return}
+        if !self.search.is_empty(){self.sync_matches();}
         let stamp_changed=stamp!=self.note_stamp();
         let list_changed=list_was_empty!=self.note_ids.is_empty();
         if !self.expanded || !(stamp_changed || list_changed){return}
@@ -173,7 +177,7 @@ impl Ui {
     pub(super) fn layout_notes(&self, visible: bool, island: RECT) {
         if !visible {
             if let Some(c) = self.note_controls.get() {
-                for h in c.tools.into_iter().chain([c.close, c.schedule, c.dismiss, c.widget]) { show(h, false); }
+                for h in c.tools.into_iter().chain([c.close, c.schedule, c.dismiss, c.widget,c.previous,c.next]) { show(h, false); }
                 unsafe {
                     if !RemovePropW(self.note_list, wide("BuddyNoteList").as_ptr()).is_null() {
                         SendMessageW(self.input_box, WM_SETFONT, self.fonts[0] as _, 0);
@@ -199,7 +203,10 @@ impl Ui {
             }
             let tools = std::array::from_fn(|i| button(TOOLS[i].1, FORMAT_FIRST+i as u16));
             chrome::install_tips(self.hwnd.0, tools.into_iter().zip(TOOLS.map(|(_,name,_)|name)));
-            NoteControls { tools, widget:button("Show as widget", WIDGET), close: button("Close note editor", CLOSE), schedule: button("Reminder date and time", SCHEDULE), dismiss: button("Remove reminder", DISMISS) }
+            let previous=button("Previous match",PREVIOUS);
+            let next=button("Next match",NEXT);
+            chrome::install_tips(self.hwnd.0,[(previous,"Previous match (Shift+Enter)"),(next,"Next match (Enter)")]);
+            NoteControls { tools, previous,next, widget:button("Show as widget", WIDGET), close: button("Close note editor", CLOSE), schedule: button("Reminder date and time", SCHEDULE), dismiss: button("Remove reminder", DISMISS) }
         });
         let g = self.note_geometry(island);
         let p = |n: i32| (n as f32 * self.scale()).round() as i32;
@@ -215,6 +222,10 @@ impl Ui {
         let move_to=|h,r:RECT,on|batch.place(h,on,r.left,r.top,r.right-r.left,r.bottom-r.top);
         move_to(self.search_box, RECT { left: g.search.left+p(30), right:g.search.right-p(5), top:g.search.top+p(7), bottom:g.search.bottom-p(5) }, true);
         move_to(self.buttons[0], g.add, true);
+        for (h,offset) in [(c.previous,54),(c.next,26)]{
+            move_to(h,rect(g.list.right-p(offset),g.search.bottom+p(3),p(26),p(24)),!self.search.is_empty());
+            unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(h,(!self.note_ids.is_empty())as _);}
+        }
         move_to(self.list, g.list, !self.note_ids.is_empty());
         move_to(self.input_box, self.note_title_bounds(g.title), edit);
         for h in self.buttons.iter().skip(1) { show(*h, false); }
@@ -231,11 +242,12 @@ impl Ui {
         move_to(self.more_go, g.more, edit || self.last_removed.is_some());
         batch.apply();
         self.images.note_layout(edit, chrome::inset(g.body,p(1)), self.zoom, self.appearance, 10);
+        self.sync_matches();
     }
 
     pub(super) fn note_tab_stops(&self) -> Vec<Handle> {
         let mut items = vec![self.search_box, self.buttons[0], self.list, self.input_box];
-        if let Some(c) = self.note_controls.get() { items.extend([c.schedule, c.dismiss, c.close]); items.extend(c.tools); items.extend([self.images.editor, c.widget]); }
+        if let Some(c) = self.note_controls.get() { items.splice(1..1,[c.previous,c.next]);items.extend([c.schedule, c.dismiss, c.close]); items.extend(c.tools); items.extend([self.images.editor, c.widget]); }
         items.push(self.more_go);
         items
     }
@@ -252,6 +264,9 @@ impl Ui {
         fill(dc, RECT { left:g.sidebar.right-p(1), ..g.sidebar }, edge);
         panel(dc,g.search,p(6),face,border(self.search_box));
         icon(dc,g.search.left+p(8),g.search.top+p(7),p(15),Icon::Search,muted,face);
+        if !self.search.is_empty(){
+            text(dc,rect(g.list.left+p(5),g.search.bottom+p(3),g.list.right-g.list.left-p(60),p(24)),&self.match_count(),self.fonts[0],muted,LEFT);
+        }
         if self.note_ids.is_empty() {
             let (title, sub) = if self.search.is_empty() { ("No notes yet", "Create a note to keep an idea close.") }
                 else { ("No matching notes", "Try another search.") };
@@ -330,13 +345,13 @@ impl Ui {
                 return true;
             }
         }
-        if di.CtlType != ODT_BUTTON || !matches!(id, CLOSE|SCHEDULE|DISMISS|MORE_GO|WIDGET) {return false;}
+        if di.CtlType != ODT_BUTTON || !matches!(id, CLOSE|SCHEDULE|DISMISS|MORE_GO|WIDGET|PREVIOUS|NEXT) {return false;}
         let hot = chrome::hovered(di.hwndItem) || di.itemState & ODS_SELECTED != 0;
         let face = if hot {mix(bg,ink,23)} else if id == SCHEDULE {control(self.appearance)} else {bg};
         fill(dc,r,bg);
         panel(dc,r,p(6),face,if focus {accent} else if matches!(id,SCHEDULE|DISMISS|WIDGET) {edge} else {face});
         let cy = (r.top+r.bottom)/2;
-        let glyph = match id { WIDGET=>Icon::Widgets, CLOSE=>Icon::Close, SCHEDULE=>Icon::Bell, DISMISS=>Icon::BellOff, _=>Icon::More };
+        let glyph = match id { PREVIOUS=>Icon::Up,NEXT=>Icon::Down,WIDGET=>Icon::Widgets, CLOSE=>Icon::Close, SCHEDULE=>Icon::Bell, DISMISS=>Icon::BellOff, _=>Icon::More };
         let x = if matches!(id,SCHEDULE|WIDGET) || (id==DISMISS && r.right-r.left>p(32)){r.left+p(7)}else{(r.left+r.right-p(16))/2};
         icon(dc,x,cy-p(7),p(14),glyph,if id==SCHEDULE {accent} else if hot {ink} else {muted},face);
         if id==WIDGET {
@@ -354,16 +369,11 @@ impl Ui {
     pub(super) fn note_command(&mut self, id:u16, code:u16)->bool {
         if self.page!="notes" { return false; }
         if id==SEARCH && code==EN_CHANGE as u16 {
-            let was_empty=self.note_ids.is_empty();
-            self.search=window_text(self.search_box,32768);
-            core::note_rows(self);
-            if self.expanded && (was_empty || self.note_ids.is_empty()) {
-                let frame=crate::island::frame();
-                let batch=ChildLayout::new(frame.animating);
-                let g=self.note_geometry(if frame.animating{frame.expanded_body}else{self.body()});
-                self.update_sidebar_visibility(&batch,g.list);
-                batch.apply();
-            }
+            if let Err(err)=self.filter_notes(window_text(self.search_box,32768)){self.error(&err);}
+            return true
+        }
+        if matches!(id,PREVIOUS|NEXT) && code==BN_CLICKED as u16{
+            if let Err(err)=self.step_match(id==PREVIOUS){self.error(&err);}
             return true
         }
         if matches!(id, INPUT|inline_images::NOTE_EDITOR) && code==EN_CHANGE as u16 && self.active_note.is_some() {
@@ -520,6 +530,20 @@ unsafe extern "system" fn note_edit_proc(h:Handle,msg:u32,wp:usize,lp:isize,id:u
                     InvalidateRect(parent,&bounds,0);
                 }
             } else {InvalidateRect(parent,null(),0);}
+        }
+        WM_GETDLGCODE if GetDlgCtrlID(h)==SEARCH as i32 && wp==13=>return 4,
+        WM_KEYDOWN if GetDlgCtrlID(h)==SEARCH as i32 && wp==13=>{
+            let back=windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(16)<0;
+            SendMessageW(GetParent(h),WM_COMMAND,if back{PREVIOUS}else{NEXT}as _,0);
+            return 0
+        }
+        WM_CHAR if GetDlgCtrlID(h)==SEARCH as i32 && wp==13=>return 0,
+        WM_PAINT|WM_PRINT|WM_PRINTCLIENT if GetDlgCtrlID(h)!=SEARCH as i32=>{
+            let result=DefSubclassProc(h,msg,wp,lp);
+            let dc=if msg==WM_PAINT{GetDC(h)}else{wp as HDC};
+            note_search::paint(h,dc);
+            if msg==WM_PAINT && !dc.is_null(){ReleaseDC(h,dc);}
+            return result
         }
         WM_TIMER if wp==AUTOSAVE as usize=>{
             KillTimer(h,wp);

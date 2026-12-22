@@ -1,5 +1,4 @@
-//! Chrome for the native image overlay. The original bitmap and reversible
-//! annotations remain owned by the editor thread, including OCR selection.
+//! Native image controls hosted in the island workspace.
 use super::*;
 use crate::chrome::{self,fill,inset,mix,panel,text};
 use windows_sys::Win32::UI::{Controls::{EM_SETLIMITTEXT,DRAWITEMSTRUCT,ODS_DISABLED,ODS_FOCUS,ODS_NOFOCUSRECT,ODS_SELECTED},
@@ -10,47 +9,29 @@ const LEFT:u32=DT_SINGLELINE|DT_VCENTER|DT_LEFT;
 const CENTER:u32=DT_SINGLELINE|DT_VCENTER|DT_CENTER;
 
 #[derive(Clone,Copy)]
-pub(super) struct Overlay{pub owner:usize,desktop:usize,pub geometry:[i32;4],pub colors:chrome::Colors,scale:f32}
-impl Default for Overlay{
-    fn default()->Self{Self{owner:0,desktop:0,geometry:[10,10,840,376],colors:(0x1b1712,0x27221b,0xfaf8f6,0xf5d825),scale:1.}}
-}
-#[link(name="user32")]
-extern "system"{fn GetThreadDesktop(thread:u32)->HANDLE;fn SetThreadDesktop(desktop:HANDLE)->i32;}
-impl Overlay{
-    pub(super) fn attach_desktop(&self)->Result<(),String>{
-        if self.desktop==0||unsafe{SetThreadDesktop(self.desktop as HANDLE)}!=0{return Ok(())}
-        Err(format!("Cannot open the image editor on this desktop: {}",std::io::Error::last_os_error()))
-    }
+pub(super) struct Overlay{pub owner:usize,pub colors:chrome::Colors,pub scale:f32}
 
-    pub(super) fn for_ui(ui:&crate::Ui,image:&Bitmap)->Self{
-        let scale=crate::shell::dpi(ui.hwnd.0)as f32/96.*ui.zoom as f32/100.;
-        let mut monitor=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>()as u32,..Default::default()};
-        let work=if unsafe{GetMonitorInfoW(MonitorFromWindow(ui.hwnd.0,MONITOR_DEFAULTTONEAREST),&mut monitor)}!=0{monitor.rcWork}
-            else{RECT{left:0,top:0,right:1024,bottom:768}};
-        let geometry=image_geometry(work,scale,crate::core::setting(ui,"position","top-center"),image.width,image.height);
-        Self{owner:ui.hwnd.0 as usize,desktop:unsafe{GetThreadDesktop(windows_sys::Win32::System::Threading::GetCurrentThreadId())}as usize,
-            geometry,colors:ui.appearance,scale}
-    }
-}
-pub(super) fn image_geometry(work:RECT,scale:f32,placement:&str,width:usize,height:usize)->[i32;4]{
-    let available=work.right-work.left;
-    let scaled=|n:usize|(n as f32*scale).round()as i32;
-    let w=scaled((width+40).max(840)).min(available*9/10).max(1);
-    let h=scaled((height+82).max(300)).min((work.bottom-work.top)*9/10).max(1);
-    let margin=scaled(12).min((available-w)/2);
-    let offset=match placement{"top-left"=>margin,"top-right"=>available-w-margin,_=>(available-w+1)/2};
-    [work.left+offset,work.top,w,h]
-
-}
 pub(super) struct EditorChrome{
-    pub overlay:Overlay, pub opacity:u32,pub font_size:i32,history:bool,text_point:Option<Point>,pub scan_mode:bool,
-    fonts:[HFONT;2],history_revision:u64, layout:Option<(i32,i32,bool,bool)>,
+    pub overlay:Overlay, pub opacity:u32,pub font_size:i32,history:bool,pub(super) text_point:Option<Point>,pub scan_mode:bool,
+    fonts:[HFONT;2],history_revision:u64, pub(super) layout:Option<(i32,i32,bool,bool)>,
 }
 impl EditorChrome{
     pub(super) fn new(overlay:Overlay)->Self{
         let fonts=[10,9].map(|size|unsafe{CreateFontW(-(size as f32*overlay.scale).round()as i32,0,0,0,400,0,0,0,
             DEFAULT_CHARSET as u32,OUT_DEFAULT_PRECIS as u32,CLIP_DEFAULT_PRECIS as u32,ANTIALIASED_QUALITY as u32,0,platform::wide("Segoe UI").as_ptr())});
         Self{overlay,fonts,opacity:100,font_size:28,history:false,text_point:None,scan_mode:false,history_revision:u64::MAX,layout:None}
+    }
+    pub(super) unsafe fn restyle(&mut self,h:HWND,scale:f32,colors:chrome::Colors){
+        if self.overlay.scale==scale && self.overlay.colors==colors{return}
+        let mut updated=Self::new(Overlay{scale,colors,..self.overlay});
+        std::mem::swap(&mut self.fonts,&mut updated.fonts);
+        self.overlay=updated.overlay;
+        self.layout=None;
+        let mut child=GetTopWindow(h);
+        while !child.is_null(){
+            SendMessageW(child,WM_SETFONT,self.fonts[0]as _,0);
+            child=GetWindow(child,GW_HWNDNEXT);
+        }
     }
     pub(super) fn px(&self,n:i32)->i32{(n as f32*self.overlay.scale).round()as i32}
     fn dip(&self,n:i32)->i32{(n as f32/self.overlay.scale).round()as i32}
@@ -93,7 +74,7 @@ unsafe fn position_controls(h:HWND,e:&Editor,r:RECT,scan_controls:bool){
     let mut place=|id:usize,x,y,ww,hh|{let child=GetDlgItem(h,id as _);SetWindowPos(child,null_mut(),c.px(x),c.px(y),c.px(ww),c.px(hh),SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);keep.push(id);};
     let mut x=7;
     let compact=w<840;
-    let buttons=if w<575{((w-294)/23).clamp(0,10)as usize}else{10};
+    let buttons=if w<575{((w-300)/23).clamp(0,10)as usize}else{10};
     let step=if w<650{23}else{26};
     for i in 0..buttons{place(100+i,x,7,step-1,28);x+=step;}
     x+=5;
@@ -104,7 +85,7 @@ unsafe fn position_controls(h:HWND,e:&Editor,r:RECT,scan_controls:bool){
         place(420,x,8,19,26);place(421,x+58,8,19,26);x+=82;
         place(422,x,8,19,26);place(423,x+58,8,19,26);x+=82;
         place(424,x,8,36,26);
-    }else if x<w-150{place(425,x,8,33,26);}
+    }else if x+33<=w-141{place(425,x,8,33,26);}
     place(2,w-141,7,50,28);place(1,w-88,7,54,28);place(6,w-31,7,26,28);
     place(400,9,48,64,24);if scan_controls{place(7,w-125,48,49,24);place(8,w-68,48,59,24);}
     place(301,w-86,height-25,24,23);place(302,w-63,height-25,35,23);place(300,w-27,height-25,24,23);
@@ -134,23 +115,17 @@ pub(super) unsafe fn layout(h:HWND,e:&mut Editor){
         position_controls(h,e,r,scan_controls);
         RedrawWindow(h,null(),null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);
     }
-    if previous.map(|g|(g.0,g.1))!=Some((r.right,r.bottom)){
-        let radius=e.chrome.px(22);
-        let region=CreateRoundRectRgn(0,-radius*2,r.right+1,r.bottom+1,radius*2,radius*2);
-        if !region.is_null(){
-            let visible=CreateRectRgn(0,0,r.right,r.bottom);
-            if !visible.is_null(){CombineRgn(region,region,visible,RGN_AND);DeleteObject(visible);}
-            if SetWindowRgn(h,region,1)==0{DeleteObject(region);}
-        }
-    }
     for(id,enabled)in[(11,!e.undo.is_empty()),(12,!e.redo.is_empty()),(13,e.selected.is_some()),(406,e.selected.is_some()),(14,e.doc.crop.is_some()),(8,e.words.is_some()),
         (7,e.pending.is_none()),(420,e.width>1),(421,e.width<24),(422,e.chrome.opacity>10),(423,e.chrome.opacity<100),(301,e.zoom>0.25),(300,e.zoom<3.)]{
         let button=GetDlgItem(h,id);
-        if (windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(button)!=0)!=enabled {
+        let changed=(windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(button)!=0)!=enabled;
+        if changed{
             EnableWindow(button,enabled as _);
-            chrome::disabled_tip(h,button,!enabled);
             InvalidateRect(button,null(),0);
         }
+        // Disabled controls use hit rectangles in the parent. Refresh those
+        // rectangles when the island is sized, even if the state is unchanged.
+        if changed || (!enabled && previous!=Some(geometry)){chrome::disabled_tip(h,button,!enabled);}
     }
     if e.chrome.history && e.chrome.history_revision!=e.revision{
         let list=GetDlgItem(h,405);SendMessageW(list,WM_SETREDRAW,0,0);SendMessageW(list,LB_RESETCONTENT,0,0);
@@ -160,7 +135,7 @@ pub(super) unsafe fn layout(h:HWND,e:&mut Editor){
         SendMessageW(list,WM_SETREDRAW,1,0);e.chrome.history_revision=e.revision;
     }
     if e.chrome.history{if let Some(i)=e.selected{SendMessageW(GetDlgItem(h,405),LB_SETCURSEL,e.doc.marks.len().saturating_sub(i+1),0);}}
-    if e.chrome.text_point.is_none(){ShowWindow(e.edit,SW_HIDE);}
+    if e.chrome.text_point.is_none(){ShowWindow(e.edit,SW_HIDE);}else{place_text(h,e,r);}
     // An edit can change the annotation count and image size in the status bar.
     RedrawWindow(h,&RECT{top:e.chrome.canvas(r).bottom,..r},null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);
 }
@@ -247,10 +222,24 @@ pub(super) unsafe fn select_history(h:HWND,e:&mut Editor)->Result<(),String>{
 }
 pub(super) unsafe fn start_text(h:HWND,e:&mut Editor,lp:isize)->Result<(),String>{
     let Some(p)=e.point(h,lp,false)else{return Ok(())};
-    let x=lp as i16 as i32;let y=(lp>>16)as i16 as i32;
     let mut r=RECT::default();GetClientRect(h,&mut r);
-    e.chrome.text_point=Some(p);SetWindowTextW(e.edit,platform::wide("").as_ptr());
-    SetWindowPos(e.edit,HWND_TOP,x.min(r.right-e.chrome.px(200)).max(0),y.min(r.bottom-e.chrome.px(60)).max(0),e.chrome.px(200),e.chrome.px(60),SWP_SHOWWINDOW);SetFocus(e.edit);Ok(())
+    e.chrome.text_point=Some(p);
+    SetWindowTextW(e.edit,platform::wide("").as_ptr());
+    place_text(h,e,r);
+    SetFocus(e.edit);Ok(())
+}
+unsafe fn place_text(h:HWND,e:&Editor,r:RECT){
+    let Some(point)=e.chrome.text_point else{return};
+    let c=&e.chrome;
+    let mut area=c.stage(r);
+    if c.history{area.right=area.right.min(r.right-c.px(238));}
+    let (l,t,w,ht)=e.layout(h);
+    let crop=e.doc.crop.unwrap_or_default();
+    let x=l+((point.i-crop[0])as i64*w as i64/e.view().width as i64)as i32;
+    let y=t+((point.j-crop[1])as i64*ht as i64/e.view().height as i64)as i32;
+    let width=c.px(200).min(area.right-area.left).max(1);
+    let height=c.px(60).min(area.bottom-area.top).max(1);
+    SetWindowPos(e.edit,HWND_TOP,x.min(area.right-width).max(area.left),y.min(area.bottom-height).max(area.top),width,height,SWP_SHOWWINDOW|SWP_NOACTIVATE);
 }
 pub(super) unsafe fn command(h:HWND,e:&mut Editor,id:usize)->Result<(),String>{
     match id{
@@ -271,10 +260,18 @@ pub(super) unsafe fn command(h:HWND,e:&mut Editor,id:usize)->Result<(),String>{
             if let Some(action)=menu(h,e.chrome.overlay.colors,425,&items){super::command(h,e,action)?;}
         }
         440|441=>{
-            let Some(p)=e.chrome.text_point.take()else{return Ok(())};
-            let value=crate::ui::window_text(e.edit,2049);
-            let result=if id==440&&!value.trim().is_empty(){e.drag=vec![p];let r=e.finish(p,false);e.drag.clear();r}else{Ok(())};
-            ShowWindow(e.edit,SW_HIDE);SetFocus(h);result?;
+            let Some(p)=e.chrome.text_point else{return Ok(())};
+            if id==440 && !crate::ui::window_text(e.edit,2049).trim().is_empty(){
+                e.drag=vec![p];
+                let result=e.finish(p,false);
+                e.clear_drag();
+                result?;
+                e.tool=Tool::Select;
+                SetWindowTextW(h,platform::wide("Buddy image markup · Drag the label to move it or drag a corner to resize").as_ptr());
+            }
+            e.chrome.text_point=None;
+            if windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus()==e.edit{SetFocus(h);}
+            ShowWindow(e.edit,SW_HIDE);
         }
         _=>{}
     }

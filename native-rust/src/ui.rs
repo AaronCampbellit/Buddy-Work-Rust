@@ -8,6 +8,8 @@ mod widgets_page;
 mod widget_picker;
 mod workspaces_page;
 mod notes_view;
+mod note_search;
+mod calendar;
 mod preferences;
 mod diagnostics;
 mod scroll_pane;
@@ -40,7 +42,7 @@ pub(crate) const PAGES:&[(&str,&str)]=&[
     ("clipboard","Clipboard"),("markup","Image markup"),("ocr","Read image text"),("downloads","Downloads"),
     ("widgets","Timers and widgets"),("media","Media"),("notifications","Notifications"),("audio","Audio devices"),
     ("camera","Camera controls"),("studio","Virtual camera studio"),("rewrite","AI Rewrite"),
-    ("settings","Settings"),("diagnostics","Updates and diagnostics"),
+    ("settings","Settings"),("diagnostics","Updates and diagnostics"),("calendar","Calendar"),
 ];
 pub fn wide(s:&str)->Vec<u16>{s.encode_utf16().filter(|&c|c!=0).chain(Some(0)).collect()}
 pub(crate) fn window_text(h:Handle,max:usize)->String{
@@ -143,11 +145,14 @@ pub(crate) unsafe fn control_brush(hwnd: Handle, msg: u32, dc: HDC, child: Handl
 pub struct Ui {
     pub hwnd:HWND,pub profile:PathBuf,pub records:storage::Records,pub page:&'static str,pub isolated:bool,
     pub(crate) pending_widget_note:Option<crate::side_widgets::WidgetOpen>,
+    calendar:calendar::Calendar,
+    pub(crate) markup:Option<workspace::markup::Pane>,
     pub(crate) pending_page:Option<&'static str>,
     pub(crate) read_error:Option<String>,pub(crate) paused:bool,pub(crate) expanded:bool,
     pub(crate) collapsed_at:Option<Instant>,pub(crate) opened_by_hover:bool,pub(crate) hidden_until:Option<Instant>,
     pub(crate) camera_check:Instant,pub(crate) call_state:Option<String>,pub(crate) locked:bool,pub(crate) suppressed:bool,pub(crate) new_note:bool,pub(crate) dirty_note:bool,pub(crate) due_note:Option<String>,
     pub(crate) active_note:Option<String>,pub(crate) search:String,pub(crate) note_ids:Vec<String>,
+    pub(crate) note_counts:Vec<usize>,note_matches:std::cell::RefCell<note_search::Matches>,
     pub(crate) note_list_model:Option<(u64,String)>,note_list:Handle,utility_list:Handle,
     pub(crate) last_removed:Option<crate::core::DeletedNote>,pub(crate) actions:Vec<(&'static str,&'static str)>,
     navigation:Vec<&'static str>,pub(crate) nav:Handle,pub(crate) list:Handle,pub(crate) input_box:Handle,pub(crate) detail_box:Handle,
@@ -218,8 +223,8 @@ impl Ui{
         if [nav,list,note_list,title,input_box,detail_box,compact].iter().any(|h|h.is_null()){return Err("Windows could not create Buddy's controls.".into())}
         unsafe {SendMessageW(input_box,EM_SETLIMITTEXT,32768,0);SendMessageW(detail_box,EM_SETLIMITTEXT,256*1024,0);}
         let home_note=records.get("settings").and_then(|rows|rows.iter().find(|r|r.first().is_some_and(|k|k=="homeNote"))).and_then(|r|r.get(1)).cloned();
-        Ok(Self{hwnd,profile,records,page:"home",isolated,pending_widget_note:None,pending_page:None,read_error,paused:false,expanded:isolated,collapsed_at:None,opened_by_hover:false,
-            hidden_until:None,camera_check:Instant::now(),call_state:None,locked:false,suppressed:false,new_note:false,dirty_note:false,due_note:None,active_note:None,search:String::new(),note_ids:vec![],note_list_model:None,note_list,utility_list:list,
+        Ok(Self{hwnd,profile,records,page:"home",isolated,calendar:Default::default(),markup:None,pending_widget_note:None,pending_page:None,read_error,paused:false,expanded:isolated,collapsed_at:None,opened_by_hover:false,
+            hidden_until:None,camera_check:Instant::now(),call_state:None,locked:false,suppressed:false,new_note:false,dirty_note:false,due_note:None,active_note:None,search:String::new(),note_ids:vec![],note_counts:vec![],note_matches:Default::default(),note_list_model:None,note_list,utility_list:list,
             last_removed:None,actions:vec![],navigation:PAGES.iter().map(|p|p.0).collect(),nav,list,input_box,detail_box,title,input_label,detail_label,notice,more,more_go,compact,buttons,
             last_header:None,images,home_images:Default::default(),widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),card_selection:Default::default(),card_detail:Default::default(),preferences:Default::default(),diagnostics:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,monitor_dpi:crate::shell::dpi(hwnd.0),zoom:100,quitting:false})
     }
@@ -282,6 +287,7 @@ impl Ui{
         let desired=core::setting(self,"moduleOrder","");
         let mut order=Vec::new();
         for id in desired.split(',').map(str::trim).chain(PAGES.iter().map(|p|p.0)){
+            if id=="calendar" && !self.calendar_enabled(){continue}
             if !order.contains(&id){if let Some(&(id,_))=PAGES.iter().find(|p|p.0==id){order.push(id);}}
         }
         unsafe{
@@ -309,6 +315,7 @@ impl Ui{
     pub(crate) fn load_page(&mut self,page:&'static str)->bool{
         self.pending_page=None;
         if self.pending_widget_note.take().is_some(){crate::note_preview::clear();}
+        if page=="calendar" && !self.calendar_enabled(){return false}
         if !PAGES.iter().any(|p|p.0==page){return false;}
         if self.page=="notes" && self.dirty_note {
             if let Err(message)=core::save_note(self) {
@@ -317,6 +324,7 @@ impl Ui{
                 self.error(&message);return false;
             }
         }
+        if self.page=="calendar" && page!="calendar"{self.clear_calendar();}
         if self.page!=page {devices::leave(self.page);}
         unsafe{RemovePropW(self.notice,wide("BuddyIssue").as_ptr());}
         let next_list=if page=="notes"{self.note_list}else{self.utility_list};
@@ -333,6 +341,7 @@ impl Ui{
                 paint.list=next_list;NATIVE_COLORS.set(Some(paint));
             }
         }
+        let left_editor=page!="markup" && self.markup.take().is_some();
         self.page=page;
         if page=="diagnostics"{self.reload_diagnostic_report();}
         // These renderers replace the entire list and detail. Resetting them
@@ -362,9 +371,10 @@ impl Ui{
         }
         let actions=match page{"audio"|"camera"|"studio"|"ocr"=>devices::actions(page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::actions(page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::actions(page),_=>core::actions(page)};
         self.actions=actions;self.configure_actions();
-        let message=match page{"audio"|"camera"|"studio"|"ocr"=>devices::render(self,page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::render(self,page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::render(self,page),_=>core::render(self,page)};
+        let message=match page{"calendar"=>{self.load_calendar();String::new()},"audio"|"camera"|"studio"|"ocr"=>devices::render(self,page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::render(self,page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::render(self,page),_=>core::render(self,page)};
         if page=="notes" && window_text(self.search_box,32768)!=self.search {label(self.search_box,&self.search);}
         self.status(&self.read_error.clone().unwrap_or(message));
+        if left_editor {crate::shell::position(self);}
         true
     }
     pub(crate) fn run_action(&mut self,key:&str){
@@ -378,7 +388,7 @@ impl Ui{
         if key=="new" && self.page=="notes" {crate::shell::focus(self.input_box);}
     }
     pub(crate) fn command(&mut self,id:u16,code:u16){
-        if self.diagnostic_command(id,code) || self.home_media_command(id,code) || self.note_command(id,code) || self.handle_workspaces(id,code) || self.preference_command(id,code) || self.editor_command(id,code) || self.device_command(id,code){return}
+        if self.calendar_command(id,code) || self.diagnostic_command(id,code) || self.home_media_command(id,code) || self.note_command(id,code) || self.handle_workspaces(id,code) || self.preference_command(id,code) || self.editor_command(id,code) || self.device_command(id,code){return}
         if inline_images::command(self,id,code) || WidgetsPage::command(self,id,code){return}
         if self.island_command(id,code){return}
         if id==NAV && code==LBN_SELCHANGE as u16{let index=unsafe{SendMessageW(self.nav,LB_GETCURSEL,0,0)};if let Some(&p)=self.navigation.get(index as usize){self.switch_page(p);}}

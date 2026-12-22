@@ -59,6 +59,7 @@ impl Diagnostics {
         caption(self.capture_status, if status.is_empty() { "Record Buddy's memory, CPU time and handle count once a second." } else { &status });
         caption(self.report_body, &self.preview.borrow());
         let (message, url) = activity::update_feedback();
+        caption(self.download,activity::download_caption());
         let version = format!("Installed version {}", env!("CARGO_PKG_VERSION"));
         caption(self.update_status, if message.is_empty() { &version } else { &message });
         unsafe {

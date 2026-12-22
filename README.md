@@ -2,23 +2,29 @@
 
 # Buddy
 
-Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. To open any of its 17 pages, right-click the island header or tray icon and choose **Workspaces**.
+Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the tray icon and choose **Workspaces** to open a page.
 
-**[Download the Windows x64 installer (.exe)][preview-setup]** · [Portable ZIP][preview-zip] · [Preview release notes and checksums][preview-release]
+**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.59 release notes and checksums][release]
 
-Quit Buddy from the tray if it’s running, then run `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`. In this preview you can scroll anywhere over a Home note card and right-click a clipboard text clip to open an editable draft in Rewrite. Dragging a tool in Image markup now redraws only the canvas, so the toolbar stays steady.
-
-**Beta.58 packages** · [Windows installer][setup] · [Portable ZIP][portable] · [Release notes and checksums][release]
+Quit Buddy before running `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`.
 
 [Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
 
-## On main since beta.58
+## What changed in beta.59
 
-The compact island fits its contents. By default it shows the date and time. Starting a focus timer or the stopwatch adds its readout alongside the clock, and both can appear together. Stopping them shrinks the island again. Moving the pointer away collapses an unpinned island even when a text field has focus. Open the island to reach the notification bell.
+Buddy retries tray registration at sign-in and after Explorer restarts. You can scroll anywhere over a Home note card and right-click clipboard text to edit a draft in Rewrite.
+
+Right-click the island header for quick settings. Choose a duration below **Hide Buddy**, then click **Hide Buddy** to start it. **Remember** sets a separate timer for returning to your workspace. Reopen within 15 seconds by default to resume your note or image. Choose **Off** to start at Home every time. **More** opens the full command menu.
+
+In **Notes**, type a word or phrase to filter titles and bodies. Use the arrows under Search, **Enter**, or **Shift+Enter** to visit matches in sidebar order. The counter includes every matching note. Highlights stay visible when you select another result and disappear when you clear Search.
+
+To use **Calendar**, open Classic Outlook and sign in, then turn on **Settings → General → Classic Outlook calendar**. Select the Calendar tab to see the next seven days. Use **Previous**, **Today**, and **Next** to change weeks. Select an event to read it, double-click to expand its details, or use **Open link** to choose a web address. The calendar starts off. It reads the default Outlook profile locally and keeps event data in memory while that workspace is open.
+
+In **Settings → Island**, set **Minimized width** to **Auto** to fit the caption or enter a width from 50 to 840. Set **Minimized height** from 24 to 160 (default 40). These dimensions follow display scaling and leave the expanded view unchanged. A fixed width can shorten long captions. By default the compact island shows the date and time. Starting a focus timer or the stopwatch adds its readout alongside the clock, and both can appear together. Stopping them shrinks the island again. Moving the pointer away collapses an unpinned island even when a text field has focus. Open the island to reach the notification bell.
 
 Home shows the selected note’s name once, in the dropdown. In Notes, the narrower selector leaves more room to edit, and the reminder date and remove button sit beside the title. Clipboard now has a **Pinned** filter that works with search. Virtual camera previews appear directly in the studio.
 
-Opening a clipboard image sizes the editor to the image and the available screen. Shapes preview as you drag, the crop tool dims the area you’ll remove, and selected annotations have resize handles. Clipboard history and the pinned clipboard widget both preview and copy the edited image. Copying your edits keeps them in the same history entry. In the editor, **Save** exports the crop and annotations as a PNG. Choose **Save original** in tool history to export the source image. [Compare the original and Rust editors drawing the same rectangle.](docs/screenshots/clipboard-editor-comparison.png)
+Image markup opens inside the island. Use **Text**, click the image, type, and press **Enter** to place the label. **Shift+Enter** adds a line. Drag the placed label to move it or drag a corner to resize it. Shapes preview as you drag, the crop tool dims the area you’ll remove, and selected annotations have resize handles. Clipboard history and the pinned clipboard widget both preview and copy the edited image. Copying your edits keeps them in the same history entry. In the editor, **Save** exports the crop and annotations as a PNG. Choose **Save original** in tool history to export the source image. [Compare the original and Rust editors drawing the same rectangle.](docs/screenshots/clipboard-editor-comparison.png)
 
 ## What changed in beta.58
 
@@ -165,7 +171,9 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
 
 ## Settings and diagnostics
 
-**General** includes launch at login, performance capture, and update checks. **Appearance** lets you set custom colors, order the tabs, and adjust motion and scale. Island scale runs from 75% to 175% in 5-percentage-point steps.
+**General** includes launch at login, the optional Classic Outlook calendar, performance capture, and update checks. Choose **Check now** to look for a newer GitHub release. If **Download installer** appears, Buddy checks the file size and SHA-256 digest before saving it to Downloads. Choose **Show in folder** to find the installer and run it when ready. **Open release** opens the browser when a verified download is unavailable.
+
+**Appearance** lets you set custom colors, order the tabs, and adjust motion and scale. Island scale runs from 75% to 175% in 5-percentage-point steps.
 
 <p>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" width="390" alt="General settings with launch-at-login and performance diagnostics"></a>
@@ -221,7 +229,7 @@ When you switch tabs, Buddy presents the next page and its toolbar together. Ret
 
 Windows lists the app as **Buddy** in Start and Installed apps. If another edition already owns the Buddy Start shortcut, this edition adds **Buddy** in the **Buddy-Work-Rust** Start menu folder.
 
-The installer runs under your Windows user account and is unsigned. The app folder uses about 45.66 MB, including 24.54 MB of camera files and 12.23 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data. The release also includes an unsigned MSIX for organizations that sign and deploy their own packages. [All downloads and SHA-256 checksums][release]
+The installer runs under your Windows user account and is unsigned. The app folder uses about 46 MB, including 25 MB of camera files and 12 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data. The release also includes an unsigned MSIX for organizations that sign and deploy their own packages. [All downloads and SHA-256 checksums][release]
 
 Windows encrypts saved notes and clipboard history for the current user. OCR runs on your device. Reading other apps’ notifications requires Windows consent, and registering the optional virtual camera can require administrator approval. [Feature permissions](native-rust/README.md#features-and-access)
 
@@ -229,12 +237,9 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[preview-setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-25c28c2/Buddy-Setup-x64.exe
-[preview-zip]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-25c28c2/Buddy-Portable-x64.zip
-[preview-release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/preview-25c28c2
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Portable-x64.zip
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.59/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.59/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.58
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.59
 
 [pages-video]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Workspaces.mp4
