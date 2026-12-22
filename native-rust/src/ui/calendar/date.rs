@@ -9,16 +9,22 @@ pub(super) const MONTHS:[&str;12]=["January","February","March","April","May","J
 pub(super) struct Date {pub year:i32,pub month:i32,pub day:i32}
 impl Default for Date{
     fn default()->Self{
+        Self::now().0
+    }
+}
+impl Date{
+    pub fn now()->(Self,u64){
         let mut t=SYSTEMTIME::default();
         unsafe{GetLocalTime(&mut t);}
-        Self{year:t.wYear.into(),month:t.wMonth.into(),day:t.wDay.into()}
+        let date=Self{year:t.wYear.into(),month:t.wMonth.into(),day:t.wDay.into()};
+        (date,date.key() as u64*1000000+t.wHour as u64*10000+t.wMinute as u64*100+t.wSecond as u64)
     }
 }
 impl Date{
     pub fn key(self)->i32{self.year*10000+self.month*100+self.day}
     pub fn name(self)->&'static str{MONTHS[self.month as usize-1]}
     pub fn caption(self)->String{format!("{} {}, {}",self.name(),self.day,self.year)}
-    fn length(self)->i32{
+    pub fn length(self)->i32{
         match self.month{
             2 if self.year%4==0 && (self.year%100!=0 || self.year%400==0)=>29,
             2=>28,4|6|9|11=>30,_=>31

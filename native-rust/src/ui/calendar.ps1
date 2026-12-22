@@ -6,7 +6,8 @@ try {
 } catch { exit 2 }
 try {
     $from = [datetime]::new(GRID_START)
-    $until = $from.AddDays(42)
+    $until = $from.AddDays(WINDOW_DAYS)
+    $selected = [datetime]::new(SELECTED_DAY)
     $items = $outlook.Session.GetDefaultFolder(9).Items
     $items.Sort('[Start]')
     $items.IncludeRecurrences = $true
@@ -29,9 +30,16 @@ try {
             $when = $start.ToString('t') + ' - ' + $end.ToString('t')
             if ($end.Date -ne $start.Date) { $when = $start.ToString('MMM d') + ' ' + $start.ToString('t') + ' - ' + $end.ToString('MMM d') + ' ' + $end.ToString('t') }
         }
-        try { $body = [string]$event.Body } catch { $body = 'Outlook did not allow access to this description.' }
-        if ($body.Length -gt 16384) { $body = $body.Substring(0,16384) + ' [truncated]' }
+        # Reading every Body across six weeks is particularly slow with Exchange.
+        # Fetch descriptions for the requested day only, then cache them in Buddy.
+        $body = $null
+        if ($start.Date -le $selected -and $last.Date -ge $selected) {
+            try { $body = [string]$event.Body } catch { $body = 'Outlook did not allow access to this description.' }
+            if ($body.Length -gt 16384) { $body = $body.Substring(0,16384) + ' [truncated]' }
+        }
         $events.Add(@{
+            id=[string]$event.EntryID
+            ends=[long]$end.ToString('yyyyMMddHHmmss',$invariant)
             first=[int]$start.ToString('yyyyMMdd',$invariant)
             last=[int]$last.ToString('yyyyMMdd',$invariant)
             subject=$subject; when=$when; location=[string]$event.Location; body=$body

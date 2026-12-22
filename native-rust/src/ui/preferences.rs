@@ -10,7 +10,7 @@ const ACCESS:u16=3207;
 const ROW:u16=3240;
 const CATEGORIES:[(&str,Icon);6]=[("General",Icon::Settings),("Appearance",Icon::Palette),("Island",Icon::PanelTop),("Notifications",Icon::Bell),("AI Rewrite",Icon::Widgets),("Saved files",Icon::Widgets)];
 type SettingRow=(&'static str,&'static str,&'static str);
-const GENERAL:&[SettingRow]=&[("heading","General",""),("autostart","Launch at login",""),("calendar","Classic Outlook calendar",""),("space","",""),("heading","Performance diagnostics",""),("description","Capture 15 seconds of process CPU, memory and handle counts. The report stays on this device.",""),("capture","On-demand local capture","Capture 15 seconds"),("reports","Saved reports","Open reports folder"),("heading","Application updates",""),("update","Check GitHub for a new version","Check now"),("space","",""),("download","Available release","Open download")];
+const GENERAL:&[SettingRow]=&[("heading","General",""),("autostart","Launch at login",""),("calendar","Classic Outlook calendar",""),("fiscalStart","Fiscal year start",""),("fiscalEnd","Fiscal year end",""),("space","",""),("heading","Performance diagnostics",""),("description","Capture 15 seconds of process CPU, memory and handle counts. The report stays on this device.",""),("capture","On-demand local capture","Capture 15 seconds"),("reports","Saved reports","Open reports folder"),("heading","Application updates",""),("update","Check GitHub for a new version","Check now"),("space","",""),("download","Available release","Open download")];
 const APPEARANCE:&[SettingRow]=&[("heading","Appearance",""),("heading","Custom colors",""),("customAccent","Accent",""),("customMain","Main background",""),("customField","Secondary background",""),("customTextColor","Text",""),("moduleOrder","Tab order",""),("theme","Theme",""),("accent","Color theme",""),("scale","Interface scale",""),("motion","Reduced motion","")];
 const ISLAND:&[SettingRow]=&[("heading","Island",""),("compactWidth","Minimized width",""),("compactHeight","Minimized height",""),("display","Display",""),("position","Placement",""),("open","Opening mode",""),("retention","Remember last page",""),("center","Center display",""),("custom","Custom center text",""),("widgets","Show side widgets",""),("pomWidget","Pomodoro widget",""),("watchWidget","Stopwatch widget",""),("fullscreen","Hide in fullscreen",""),("exclude","Hide for applications",""),("hide","Temporary hide duration","")];
 const NOTIFICATIONS:&[SettingRow]=&[("heading","Notifications",""),("notificationPreview","Show previews",""),("notificationPrivacy","Privacy",""),("notificationGrouping","Group by application",""),("notificationDuration","Preview duration","")];
@@ -31,8 +31,9 @@ impl Preferences{
         let categories=ScrollPane::new(ui,3210);let content=ScrollPane::new(ui,3211);
         let mut tabs=CATEGORIES.iter().enumerate().map(|(i,(name,_))|button(categories.hwnd,name,TABS+i as u16,ui.fonts[0])).collect::<Vec<_>>();
         tabs.push(button(categories.hwnd,"Reset settings",RESET,ui.fonts[0]));
-        let labels=(0..ISLAND.len()).map(|_|add(content.hwnd,"STATIC","",0,0,0,ui.fonts[0])).collect();
-        let values=(0..ISLAND.len()).map(|i|button(content.hwnd,"",ROW+i as u16,ui.fonts[0])).collect();
+        let count=GROUPS.iter().map(|group|group.len()).max().unwrap();
+        let labels=(0..count).map(|_|add(content.hwnd,"STATIC","",0,0,0,ui.fonts[0])).collect();
+        let values=(0..count).map(|i|button(content.hwnd,"",ROW+i as u16,ui.fonts[0])).collect();
         let feedback=add(content.hwnd,"STATIC","",0,0x80|0x2000 /* SS_NOPREFIX | SS_EDITCONTROL */,0,ui.fonts[0]);
         let capture_feedback=add(content.hwnd,"STATIC","",0,0x80|0x2000 /* SS_NOPREFIX | SS_EDITCONTROL */,0,ui.fonts[0]);
         Self{category:Cell::new(0),categories,content,tabs,appearance:Default::default(),feedback,capture_feedback,feedback_row:Cell::new(None),access:button(ui.hwnd.0,"Enable previews",ACCESS,ui.fonts[0]),labels,values}

@@ -4,19 +4,27 @@
 
 Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the tray icon and choose **Workspaces** to open a page.
 
-**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.60 release notes and checksums][release]
+**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.61 release notes and checksums][release]
 
 Quit Buddy before running `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`.
 
 [Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
 
+## Calendar in beta.61
+
+Open Classic Outlook and sign in, then turn on **Settings → General → Classic Outlook calendar**. Calendar starts off. Buddy reads your default calendar locally. Returning to the tab reuses the last five minutes of calendar data in memory. Choose **Refresh** for changes, or switch Calendar off to clear the data.
+
+- **Week** lists Monday through Sunday vertically. Each day shows its events, including events that span several days. A line through a meeting means it has ended today.
+- **Month** marks days with events. Select a date to see its agenda on the right.
+- **Year** shows the dates of all twelve months. Click a date to open that day's agenda in Month. The year grid works without loading a year of Outlook appointments.
+
+Use the arrows to change periods or **Today** to return to the current date. Select an event to read its details on the right. **Open link** lists meeting links. Choose **Back** to return to the agenda.
+
+Under **Settings → General**, enter **Fiscal year start** or **Fiscal year end** in MM-DD format. The other date adjusts automatically. For example, entering `07-01` makes Year run from July through June. The fiscal year label uses the year it ends in. When the year starts mid-month, Year keeps January through December together and marks both boundaries. Clear either setting to switch fiscal dates off.
+
 ## What changed in beta.60
 
 Buddy uses a blue folded B with a pill-shaped island in the notification area and Start menu. The installer refreshes the Start shortcut on upgrade. Windows can place the tray icon under the hidden icons arrow.
-
-To enable **Calendar**, open Classic Outlook and sign in, then turn on **Settings → General → Classic Outlook calendar**. The calendar starts off. It reads the default Outlook calendar locally and keeps events in memory while the tab is open.
-
-In **Calendar**, choose **Month** to see dates with event markers or **Week** to see daily counts. **Year** lets you jump to a month. Use the arrows to change periods or **Today** to return to the current date. Select a date to see its events on the right. Select an event to read its details in that pane, then choose **Back** to see the day's events again. **Open link** lists meeting links.
 
 ## What changed in beta.59
 
@@ -179,7 +187,7 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
 
 ## Settings and diagnostics
 
-**General** includes launch at login, the optional Classic Outlook calendar, performance capture, and update checks. Choose **Check now** to look for a newer GitHub release. If **Download installer** appears, Buddy checks the file size and SHA-256 digest before saving it to Downloads. Choose **Show in folder** to find the installer and run it when ready. **Open release** opens the browser when a verified download is unavailable.
+**General** includes launch at login, the optional Classic Outlook calendar, performance capture, and update checks. Choose **Check now** to look for a newer GitHub release. If the GitHub API fails, Buddy checks the public release feed for versioned builds. **Download installer** verifies the SHA-256 digest before saving to Downloads. It enforces a size limit and checks the exact size whenever GitHub supplies it. Choose **Show in folder** to find the installer and run it when ready. **Open release** opens the browser when a verified download is unavailable.
 
 **Appearance** lets you set custom colors, order the tabs, and adjust motion and scale. Island scale runs from 75% to 175% in 5-percentage-point steps.
 
@@ -245,9 +253,9 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.60/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.60/Buddy-Portable-x64.zip
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.61/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.61/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.60
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.61
 
 [pages-video]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Workspaces.mp4

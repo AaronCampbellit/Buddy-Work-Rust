@@ -134,7 +134,7 @@ pub fn position(ui:&mut Ui){
     let height=INTERACTION.with(|i|i.borrow().resized_height)
         .unwrap_or_else(||core::setting(ui,"expandedHeight","300").parse().unwrap_or(300));
     // Give the canvas working room without changing the saved island height.
-    let height=if ui.markup.is_some(){height.max(480)}else{height};
+    let height=if ui.markup.is_some(){height.max(480)}else if ui.page=="calendar"{height.max(ui.calendar_height())}else{height};
     let widgets=widget_list(ui);
     ui.apply_appearance();
     let compact_size=ui.compact_size();

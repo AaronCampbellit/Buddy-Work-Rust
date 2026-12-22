@@ -384,6 +384,7 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         },
         side_widgets::MESSAGE=>{with_ui(|u|side_widgets::command(u,wp));0},
         shell::COMMIT_PAGE=>{with_ui(shell::finish_navigation);0},
+        ui::calendar::READY=>{with_ui(|u|u.calendar_tick());0},
         ui::CAMERA_OPTIONS_READY=>{with_ui(|u|u.finish_input_picker());0},
         workspace::markup::CLOSE=>{with_ui(|u|workspace::markup::close(u,wp as HWND));0},
         workspace::MARKUP_CHANGED=>{with_ui(|u|{u.refresh_clipboard_images();side_widgets::refresh_clipboard_image(u);});0},
@@ -498,8 +499,8 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
             quit=true;
         }else{shell::expand(u,false);}});if quit{DestroyWindow(hwnd);}0},
         WM_WTSSESSION_CHANGE=>{with_ui(|u|match wp as u32{
-            WTS_SESSION_LOCK|WTS_SESSION_LOGOFF|WTS_REMOTE_DISCONNECT=>{u.locked=true;devices::leave(u.page);devices::stop();activity::stop();ShowWindow(hwnd,SW_HIDE);side_widgets::sync(u);chrome::clear_label_cache();},
-            WTS_SESSION_UNLOCK|WTS_SESSION_LOGON|WTS_REMOTE_CONNECT=>{u.locked=false;if !u.paused && !u.isolated{devices::restore(&u.profile);if !u.suppressed && u.hidden_until.is_none(){ShowWindow(hwnd,SW_SHOWNOACTIVATE);}side_widgets::sync(u);}},_=>{}
+            WTS_SESSION_LOCK|WTS_SESSION_LOGOFF|WTS_REMOTE_DISCONNECT=>{u.locked=true;u.clear_calendar();devices::leave(u.page);devices::stop();activity::stop();ShowWindow(hwnd,SW_HIDE);side_widgets::sync(u);chrome::clear_label_cache();},
+            WTS_SESSION_UNLOCK|WTS_SESSION_LOGON|WTS_REMOTE_CONNECT=>{u.locked=false;if u.page=="calendar"{u.show_calendar();u.layout();}if !u.paused && !u.isolated{devices::restore(&u.profile);if !u.suppressed && u.hidden_until.is_none(){ShowWindow(hwnd,SW_SHOWNOACTIVATE);}side_widgets::sync(u);}},_=>{}
         });0},
         WM_QUERYENDSESSION=>1,
         WM_ENDSESSION if wp!=0=>{with_ui(|u|{let _=side_widgets::flush(u);if u.dirty_note{let _=core::save_note(u);}devices::stop();activity::stop();});0},

@@ -18,6 +18,8 @@ pub(crate) const OPTIONS:&[(&str,&str,&str,&str)]=&[
     ("compactWidth","Minimized width","Auto","Enter 50–840 or Auto to fit the caption"),
     ("compactHeight","Minimized height","40","Enter 24–160 (default 40)"),
     ("calendar","Classic Outlook calendar","off","on · off"),
+    ("fiscalStart","Fiscal year start","","MM-DD (07-01). End adjusts automatically. Clear to turn off."),
+    ("fiscalEnd","Fiscal year end","","MM-DD (06-30). Start adjusts automatically. Clear to turn off."),
     ("autostart","Start at sign-in","off","on · off"),("motion","Reduced motion","off","on · off"),
     ("notificationPreview","Notification previews","on","on · off"),("notificationPrivacy","Notification privacy","title","full · title · icon"),
     ("notificationGrouping","Group notifications","on","on · off"),("notificationDuration","Preview duration","12","Seconds from 10 to 30")];
@@ -394,6 +396,12 @@ fn settings(ui:&mut Ui,key:&str)->Result<String,String>{
         return Err(format!("Available workspace IDs: {}",crate::ui::PAGES.iter().map(|p|p.0).collect::<Vec<_>>().join(", ")));
     }
     if val.chars().count()>if k=="exclude"||k=="moduleOrder"{2048}else{80}{return Err("This setting is too long.".into())}
+    if matches!(k,"fiscalStart"|"fiscalEnd"){
+        let (start,end)=crate::ui::calendar::fiscal_dates(k,&val)?;
+        set(ui,"fiscalStart",&start);
+        set(ui,"fiscalEnd",&end);
+        val=setting(ui,k,"").to_owned();
+    }
     if k=="autostart"{shell::autostart(ui,val=="on")?;}
     if k=="display"{shell::remember_display(ui,&val);}else{set(ui,k,&val);}if k=="calendar" && val=="off"{ui.clear_calendar();}if matches!(k,"calendar"|"moduleOrder"){ui.reorder_navigation();}shell::position(ui);settings_rows(ui);ui.select_row(n);ui.set_input(&val);ui.save()?;Ok("Setting saved.".into())
 }

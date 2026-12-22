@@ -9,7 +9,7 @@ mod widget_picker;
 mod workspaces_page;
 mod notes_view;
 mod note_search;
-mod calendar;
+pub(crate) mod calendar;
 mod preferences;
 mod diagnostics;
 mod scroll_pane;
@@ -324,7 +324,8 @@ impl Ui{
                 self.error(&message);return false;
             }
         }
-        if self.page=="calendar" && page!="calendar"{self.clear_calendar();}
+        let calendar_resize=self.page!=page && (self.page=="calendar" || page=="calendar");
+        if self.page=="calendar" && page!="calendar"{self.leave_calendar();}
         if self.page!=page {devices::leave(self.page);}
         unsafe{RemovePropW(self.notice,wide("BuddyIssue").as_ptr());}
         let next_list=if page=="notes"{self.note_list}else{self.utility_list};
@@ -371,10 +372,10 @@ impl Ui{
         }
         let actions=match page{"audio"|"camera"|"studio"|"ocr"=>devices::actions(page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::actions(page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::actions(page),_=>core::actions(page)};
         self.actions=actions;self.configure_actions();
-        let message=match page{"calendar"=>{self.load_calendar();String::new()},"audio"|"camera"|"studio"|"ocr"=>devices::render(self,page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::render(self,page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::render(self,page),_=>core::render(self,page)};
+        let message=match page{"calendar"=>{self.show_calendar();String::new()},"audio"|"camera"|"studio"|"ocr"=>devices::render(self,page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::render(self,page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::render(self,page),_=>core::render(self,page)};
         if page=="notes" && window_text(self.search_box,32768)!=self.search {label(self.search_box,&self.search);}
         self.status(&self.read_error.clone().unwrap_or(message));
-        if left_editor {crate::shell::position(self);}
+        if left_editor || calendar_resize {crate::shell::position(self);}
         true
     }
     pub(crate) fn run_action(&mut self,key:&str){

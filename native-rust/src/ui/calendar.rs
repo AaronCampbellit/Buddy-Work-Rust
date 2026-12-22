@@ -1,7 +1,11 @@
 //! The calendar only exists in memory. Dropping a request disconnects its
 //! receiver so results cannot repopulate a disabled tab or a different week.
 mod date;
-use date::{Date,MONTHS,WEEKDAYS};
+use date::{Date,WEEKDAYS};
+mod fiscal;
+use fiscal::Fiscal;
+pub(crate) use fiscal::fiscal_dates;
+pub(crate) const READY:u32=WM_APP+86;
 use super::*;
 use crate::chrome::{self,Icon,rect};
 use std::{io::Read,os::windows::process::CommandExt,process::{Command,Stdio},sync::mpsc,thread,time::Duration};
@@ -17,15 +21,21 @@ const END:u16=CELL+42;
 const TITLES:[&str;10]=["Previous","Today","Next","Refresh","Back","Open link","","Week","Month","Year"];
 
 #[derive(serde::Deserialize)]
-struct Event {first:i32,last:i32,subject:String,when:String,location:String,body:String}
+struct Event {id:String,first:i32,last:i32,ends:u64,subject:String,when:String,location:String,body:Option<String>}
 impl Event{
     fn on(&self,d:Date)->bool{(self.first..=self.last).contains(&d.key())}
+    fn ended_today(&self,day:Date,(today,now):(Date,u64))->bool{
+        day==today && self.ends<=now
+    }
+    fn matches(&self,other:&Self)->bool{
+        self.id==other.id && self.first==other.first && self.ends==other.ends && self.when==other.when && self.subject==other.subject
+    }
     fn detail(&self)->String{
-        format!("{}\r\n{}\r\n{}\r\n\r\n{}",self.subject,self.when,self.location,self.body.replace("\r\n","\n").replace('\n',"\r\n"))
+        format!("{}\r\n{}\r\n{}\r\n\r\n{}",self.subject,self.when,self.location,self.body.as_deref().unwrap_or("Reading description…").replace("\r\n","\n").replace('\n',"\r\n"))
     }
     fn links(&self)->Vec<String>{
         let mut result=vec![];
-        for token in self.location.split_whitespace().chain(self.body.split_whitespace()){
+        for token in self.location.split_whitespace().chain(self.body.as_deref().unwrap_or_default().split_whitespace()){
             for part in token.split(['<','>','"','\'']){
                 let url=part.trim_start_matches(['(','[']).trim_end_matches(['.',',',';',']']);
                 let url=if url.ends_with(')') && !url.contains('('){&url[..url.len()-1]}else{url};
@@ -40,8 +50,10 @@ impl Event{
 #[derive(Default,serde::Deserialize)]
 struct Schedule{more:bool,events:Vec<Event>}
 type ResultSchedule=Result<Schedule,String>;
-fn read_schedule(start:Date,cancel:mpsc::Receiver<()>)->ResultSchedule{
-    let script=include_str!("calendar.ps1").replace("GRID_START",&format!("{},{},{}",start.year,start.month,start.day));
+fn read_schedule(start:Date,selected:Date,one_day:bool,cancel:mpsc::Receiver<()>)->ResultSchedule{
+    let date=|d:Date|format!("{},{},{}",d.year,d.month,d.day);
+    let script=include_str!("calendar.ps1").replace("GRID_START",&date(start))
+        .replace("WINDOW_DAYS",if one_day{"1"}else{"42"}).replace("SELECTED_DAY",&date(selected));
     let exe=PathBuf::from(std::env::var_os("SystemRoot").ok_or("Cannot locate Windows PowerShell.")?)
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let mut child=Command::new(exe).args(["-NoLogo","-NoProfile","-NonInteractive","-STA","-Command",&script])
@@ -66,31 +78,53 @@ fn read_schedule(start:Date,cancel:mpsc::Receiver<()>)->ResultSchedule{
 #[derive(Default,Copy,Clone,PartialEq)]
 enum View { Week, #[default] Month, Year }
 impl View{
-    fn count(self)->usize{match self{Self::Week=>7, Self::Month=>42, Self::Year=>12}}
+    fn count(self)->usize{match self{Self::Week=>0, Self::Month=>42, Self::Year=>12}}
     fn step(self,day:Date,n:i32)->Date{
         match self{Self::Week=>day.days(n*7), Self::Month=>day.months(n), Self::Year=>day.months(n*12)}
     }
 }
+struct Request {
+    receiver:mpsc::Receiver<ResultSchedule>,
+    _cancel:mpsc::Sender<()>,
+}
+impl Request{
+    fn poll(&self)->Option<ResultSchedule>{
+        match self.receiver.try_recv(){
+            Ok(result)=>Some(result),Err(mpsc::TryRecvError::Empty)=>None,
+            Err(_)=>Some(Err("Could not read Outlook. Choose Refresh.".into()))
+        }
+    }
+}
+#[derive(Clone,Copy)]
+struct Row{day:Date,event:Option<usize>}
 #[derive(Default)]
 pub(super) struct Calendar {
     controls:std::cell::OnceCell<Vec<Handle>>,
     day:Date,
     view:View,
+    fiscal:Option<Fiscal>,
     grid:Option<Date>,
     schedule:Schedule,
-    indices:Vec<usize>,
+    rows:Vec<Row>,
     detail:Option<usize>,
     error:Option<String>,
-    pending:Option<(mpsc::Receiver<ResultSchedule>,mpsc::Sender<()>)>,
+    pending:Option<Request>,
+    description:Option<Request>,
     updated:Option<Instant>,
+    clock:u64,
 }
+const TTL:Duration=Duration::from_secs(300);
 impl Calendar{
-    fn event(&self,row:usize)->Option<&Event>{
-        self.schedule.events.get(*self.indices.get(row)?)
-    }
+    fn event(&self)->Option<&Event>{self.schedule.events.get(self.detail?)}
     fn cell(&self,i:usize)->Date{
         match self.view{
-            View::Year=>self.day.months(i as i32+1-self.day.month),
+            View::Year=>{
+                // A mid-month boundary splits one month into two pieces.
+                // Keep all twelve civil months visible in that case.
+                let base=self.fiscal.filter(|f|f.start(self.day).day==1).map(|f|f.start(self.day))
+                    .unwrap_or(Date{year:self.day.year,month:1,day:1});
+                Date{day:self.day.day,..base}.months(i as i32)
+            }
             View::Week=>self.day.monday().days(i as i32),
             View::Month=>self.day.grid_start().days(i as i32),
         }
@@ -98,12 +132,13 @@ impl Calendar{
     fn title(&self)->String{
         let d=self.day;
         match self.view{
+            View::Year if self.cell(0).year!=self.cell(11).year=>format!("{} – {}",self.cell(0).year,self.cell(11).year),
             View::Year=>d.year.to_string(),
             View::Month=>format!("{} {}",d.name(),d.year),
             View::Week=>{
                 let (a,b)=(self.cell(0),self.cell(6));
                 if a.month==b.month{format!("{} {}–{}, {}",&a.name()[..3],a.day,b.day,b.year)}
-                else{format!("{} {} – {} {}",&a.name()[..3],a.day,&b.name()[..3],b.day)}
+                else{format!("{} {} – {} {}, {}",&a.name()[..3],a.day,&b.name()[..3],b.day,b.year)}
             }
         }
     }
@@ -111,78 +146,166 @@ impl Calendar{
         self.grid.is_some_and(|start|match self.view{
             View::Month=>self.day.grid_start()==start,
             View::Week=>self.cell(0).key()>=start.key() && self.cell(6).key()<start.days(42).key(),
-            View::Year=>(start.key()..start.days(42).key()).contains(&self.day.key()),
+            View::Year=>true,
         })
+    }
+    fn rebuild(&mut self){
+        self.rows.clear();
+        if self.view==View::Year || self.updated.is_none(){return}
+        let week=self.view==View::Week;
+        let first=if week{self.day.monday()}else{self.day};
+        for n in 0..if week{7}else{1}{
+            let day=first.days(n);
+            let before=self.rows.len();
+            for (index,event) in self.schedule.events.iter().enumerate(){
+                if event.on(day){self.rows.push(Row{day,event:Some(index)});}
+            }
+            if week && self.rows.len()==before{self.rows.push(Row{day,event:None});}
+        }
     }
 }
 impl Ui{
+    pub(crate) fn calendar_height(&self)->i32{
+        match self.calendar.view{View::Year=>560,View::Week=>480,View::Month=>if self.calendar.fiscal.is_some(){340}else{300}}
+    }
     pub(crate) fn calendar_enabled(&self)->bool{core::setting(self,"calendar","off")=="on"}
-    pub(crate) fn clear_calendar(&mut self){
-        // Clear accessible text too, before the utility list is reused by another page.
+    pub(super) fn leave_calendar(&mut self){
         if self.page=="calendar"{self.set_rows(&[]);}
+        if let Some(h)=self.calendar.controls.get(){label(h[6],"");}
+    }
+    pub(crate) fn clear_calendar(&mut self){
+        self.leave_calendar();
         let controls=std::mem::take(&mut self.calendar.controls);
-        if let Some(h)=controls.get(){label(h[6],"");}
         self.calendar=Calendar{controls,..Default::default()};
     }
-    pub(super) fn load_calendar(&mut self){
-        if !self.calendar_enabled() || self.page!="calendar"{return}
-        let c=&mut self.calendar;
-        let start=c.day.grid_start();
-        if !c.in_grid(){
-            c.schedule=Schedule::default();
-            c.indices.clear();
-            c.detail=None;
-        }
-        c.grid=Some(start);
-        c.error=None;
-        let (tx,rx)=mpsc::channel();
+    fn request(&self,start:Date,one_day:bool)->Request{
+        let selected=self.calendar.day;
+        let (tx,receiver)=mpsc::channel();
         let (cancel,signal)=mpsc::channel();
-        c.pending=Some((rx,cancel));
         if self.isolated{let _=tx.send(Err("Outlook is disabled in isolated profiles.".into()));}
-        else{thread::spawn(move||{let _=tx.send(read_schedule(start,signal));});}
+        else{
+            let window=self.hwnd.0 as usize;
+            thread::spawn(move||{
+                if tx.send(read_schedule(start,selected,one_day,signal)).is_ok(){
+                    unsafe{PostMessageW(window as _,READY,0,0);}
+                }
+            });
+        }
+        Request{receiver,_cancel:cancel}
+    }
+    pub(crate) fn show_calendar(&mut self){
+        if !self.calendar_enabled() || self.page!="calendar" || self.locked{return}
+        self.calendar.fiscal=Fiscal::new(core::setting(self,"fiscalStart",""),core::setting(self,"fiscalEnd",""));
+        self.ensure_schedule(false);
+    }
+    fn ensure_schedule(&mut self,force:bool){
+        let c=&mut self.calendar;
+        let covered=c.in_grid();
+        if c.view!=View::Year && (!covered || force || (c.pending.is_none() && c.updated.is_none_or(|t|t.elapsed()>=TTL))){
+            if !covered{
+                c.schedule=Schedule::default();
+                c.detail=None;
+                c.updated=None;
+                c.description=None;
+            }
+            let start=c.day.grid_start();
+            c.grid=Some(start);
+            c.error=None;
+            self.calendar.pending=Some(self.request(start,false));
+        }
         self.day_rows();
+        self.fetch_description();
+    }
+    fn fetch_description(&mut self){
+        if self.calendar.description.is_none() && self.calendar.event().is_some_and(|e|e.body.is_none()){
+            self.calendar.description=Some(self.request(self.calendar.day,true));
+        }
     }
     pub(crate) fn calendar_tick(&mut self){
-        if self.page!="calendar" || !self.calendar_enabled(){return}
-        if let Some((rx,_))=&self.calendar.pending{
-            let result=match rx.try_recv(){
-                Ok(result)=>result,Err(mpsc::TryRecvError::Empty)=>return,
-                Err(_)=>Err("Could not read Outlook. Choose Refresh.".into())
-            };
-            let c=&mut self.calendar;
+        if self.locked{return}
+        let visible=self.page=="calendar";
+        let c=&mut self.calendar;
+        if c.grid.is_none(){return}
+        let mut dirty=false;
+        let mut new_schedule=false;
+        if let Some(result)=c.pending.as_ref().and_then(Request::poll){
             c.pending=None;
-            c.updated=Some(Instant::now());
-            // A refresh can finish while the user is reading an event.
-            let old=c.detail.and_then(|i|c.event(i)).map(|e|(e.first,e.when.clone(),e.subject.clone()));
             match result{
-                Ok(data)=>c.schedule=data,
-                Err(message)=>{c.error=Some(message);c.schedule=Schedule::default();c.updated=None;}
+                Ok(data)=>{
+                    c.detail=c.event().and_then(|old|data.events.iter().position(|new|new.matches(old)));
+                    if c.detail.is_none(){c.description=None;}
+                    c.schedule=data;
+                    new_schedule=true;
+                    c.updated=Some(Instant::now());
+                }
+                Err(message)=>{
+                    c.error=Some(message);
+                    // Keep the previous snapshot on transient errors.
+                }
             }
-            self.day_rows();
-            let c=&mut self.calendar;
-            c.detail=old.and_then(|(first,time,title)|c.indices.iter().position(|&i|{
-                let e=&c.schedule.events[i];
-                first==e.first && time==e.when && title==e.subject
-            }));
+            dirty=true;
+        }
+        if let Some(result)=c.description.as_ref().and_then(Request::poll){
+            c.description=None;
+            if let Ok(data)=result{
+                for event in data.events{
+                    if let Some(old)=c.schedule.events.iter_mut().find(|old|old.matches(&event)){
+                        old.body=event.body;
+                    }
+                }
+            }
+            if let Some(event)=c.detail.and_then(|i|c.schedule.events.get_mut(i)){
+                event.body.get_or_insert_with(||"Description unavailable. Refresh the calendar to try again.".into());
+            }
+            dirty=true;
+        }
+        let expired=c.updated.is_some_and(|t|t.elapsed()>=TTL);
+        if !visible{
+            if expired && c.pending.is_none(){self.clear_calendar();}
+            return
+        }
+        if dirty{
+            if new_schedule{
+                self.day_rows();
+                self.fetch_description();
+            }
             self.layout();
-        }else if self.expanded && self.calendar.detail.is_none() && self.calendar.updated.is_some_and(|t|t.elapsed()>Duration::from_secs(300)){
-            self.load_calendar();self.layout();
+            crate::repaint_after_update(self.hwnd.0);
+        }else if self.expanded && c.view!=View::Year && expired && c.pending.is_none() && c.detail.is_none() && c.error.is_none(){
+            self.ensure_schedule(true);
+            self.layout();
+        }
+        let now=Date::now().1;
+        let c=&mut self.calendar;
+        if c.clock!=now{
+            let changed=c.clock/1000000!=now/1000000;
+            if changed || c.schedule.events.iter().any(|e|(e.ends<=now)!=(e.ends<=c.clock)){
+                unsafe{InvalidateRect(self.list,std::ptr::null(),0);}
+                if changed{self.layout();}
+            }
+            self.calendar.clock=now;
         }
     }
     fn day_rows(&mut self){
         let c=&mut self.calendar;
-        c.indices=c.schedule.events.iter().enumerate().filter_map(|(i,e)|e.on(c.day).then_some(i)).collect();
-        let rows=c.indices.iter().map(|&i|{
-            let e=&c.schedule.events[i];
-            format!("{}   {}",e.when,e.subject)
+        c.rebuild();
+        let rows=c.rows.iter().map(|row|{
+            let name=row.event.map(|i|{
+                let e=&c.schedule.events[i];
+                format!("{}   {}",e.when,e.subject)
+            }).unwrap_or_else(||"No events".into());
+            format!("{}   {name}",row.day.caption())
         }).collect::<Vec<_>>();
+        let selected=c.detail.and_then(|id|c.rows.iter().position(|row|row.day==c.day && row.event==Some(id)));
         self.set_rows(&rows);
+        if let Some(row)=selected{self.select_row(row);}
     }
     fn choose_day(&mut self,d:Date){
         if !(1602..=9998).contains(&d.year){return}
         self.calendar.day=d;
         self.calendar.detail=None;
-        if self.calendar.in_grid(){self.day_rows();}else{self.load_calendar();}
+        self.calendar.description=None;
+        self.ensure_schedule(false);
     }
     pub(super) fn calendar_controls(&self)->&[Handle]{
         self.calendar.controls.get_or_init(||{
@@ -193,23 +316,32 @@ impl Ui{
                     add(self.hwnd.0,"EDIT","",DETAILS,WS_TABSTOP|WS_VSCROLL|(ES_READONLY|ES_MULTILINE|ES_AUTOVSCROLL)as u32,0,self.fonts[0])
                 }else{button(id,name)}
             }).collect();
-            controls.extend((CELL..END).map(|id|button(id,"")));
+            controls.extend((CELL..END).map(|id|{
+                let handle=button(id,"");
+                if id<CELL+12{display::track_date_clicks(handle);}
+                handle
+            }));
             controls
         })
     }
     pub(super) fn calendar_command(&mut self,id:u16,code:u16)->bool{
         if self.page!="calendar"{return false}
+        let height=self.calendar_height();
         if id==LIST && (code==LBN_SELCHANGE as u16 || code==LBN_DBLCLK as u16){
-            self.calendar.detail=self.selected().filter(|&i|self.calendar.event(i).is_some());
+            let Some(row)=self.selected().and_then(|i|self.calendar.rows.get(i)).copied()else{return true};
+            self.calendar.day=row.day;
+            self.calendar.detail=row.event;
+            self.calendar.description=None;
+            self.fetch_description();
         }else if code==BN_CLICKED as u16{
             let d=self.calendar.day;
             match id{
                 FIRST|3982=>self.choose_day(self.calendar.view.step(d,if id==FIRST{-1}else{1})),
                 3981=>self.choose_day(Date::default()),
-                3983=>self.load_calendar(),
-                3984=>{self.calendar.detail=None;self.day_rows();}
+                3983=>self.ensure_schedule(true),
+                3984=>{self.calendar.detail=None;self.calendar.description=None;unsafe{SendMessageW(self.list,LB_SETCURSEL,usize::MAX,0);}}
                 3985=>{
-                    if let Some(event)=self.calendar.detail.and_then(|i|self.calendar.event(i)){
+                    if let Some(event)=self.calendar.event(){
                         let links=event.links();
                         if let Some(i)=self.choose(self.calendar_controls()[5],&links){
                             if let Err(err)=workspace::open_web_link(self.hwnd.0,&links[i]){self.error(&err);}
@@ -218,16 +350,20 @@ impl Ui{
                 }
                 WEEK|MONTH|YEAR=>{
                     self.calendar.view=match id{WEEK=>View::Week,YEAR=>View::Year,_=>View::Month};
-                    if !self.calendar.in_grid(){self.load_calendar();}
+                    self.choose_day(d);
                 }
                 CELL..END=>{
-                    let next=self.calendar.cell((id-CELL)as usize);
-                    if self.calendar.view==View::Year{self.calendar.view=View::Month;}
+                    let mut next=self.calendar.cell((id-CELL)as usize);
+                    if self.calendar.view==View::Year{
+                        next=self.clicked_date(next).unwrap_or(next);
+                        self.calendar.view=View::Month;
+                    }
                     self.choose_day(next);
                 }
                 _=>return false,
             }
         }else{return false}
+        if height!=self.calendar_height(){crate::shell::position(self);}
         self.layout();
         if id==LIST && self.calendar.detail.is_some(){crate::shell::focus(self.calendar_controls()[4]);}
         if id==3984{crate::shell::focus(self.list);}
@@ -239,8 +375,8 @@ impl Ui{
 mod display;
 #[test]
 fn calendar_links_are_explicit_web_targets(){
-    let event=Event{first:20261222,last:20261223,subject:String::new(),when:String::new(),location:"https://meet.test/abc".into(),
-        body:"<https://meet.test/abc> Join https://example.org/?a=1&b=2. file:///example https://a@b.c".into()};
+    let event=Event{id:"".into(),ends:20261223100000,first:20261222,last:20261223,subject:String::new(),when:String::new(),location:"https://meet.test/abc".into(),
+        body:Some("<https://meet.test/abc> Join https://example.org/?a=1&b=2. file:///example https://a@b.c".into())};
     assert_eq!(event.links(),["https://meet.test/abc","https://example.org/?a=1&b=2"]);
     let start=Date{year:2026,month:12,day:22};
     assert!(event.on(start) && event.on(start.days(1)) && !event.on(start.days(2)));
@@ -252,9 +388,11 @@ impl Ui {
         c.pending=None;
         c.error=None;
         c.day=Date{year:2026,month:12,day:22};
+        c.updated=Some(Instant::now());
         c.grid=Some(c.day.grid_start());
         let meeting=|first,last,subject:&str,when:&str,location:&str,body:&str|Event{
-            first,last,subject:subject.into(),when:when.into(),location:location.into(),body:body.into()
+            id:subject.into(),ends:last as u64*1000000+if subject=="Project review"{93000}else{235959},
+            first,last,subject:subject.into(),when:when.into(),location:location.into(),body:Some(body.into())
         };
         c.schedule=Schedule{more:false,events:vec![
             meeting(20261215,20261215,"Planning","11:00 AM - 12:00 PM","Studio",""),
@@ -270,6 +408,30 @@ impl Ui {
 #[ignore="only on a Windows test VM without a running Outlook profile"]
 fn no_outlook_profile(){
     let (_cancel,rx)=mpsc::channel();
-    let result=read_schedule(Date::default().grid_start(),rx);
+    let result=read_schedule(Date::default().grid_start(),Date::default(),false,rx);
     assert!(matches!(result,Err(message) if message.starts_with("Open Classic Outlook")));
+}
+
+#[test]
+fn week_includes_empty_days_and_each_day_of_a_multiday_event(){
+    let mut c=Calendar{day:Date{year:2026,month:12,day:22},view:View::Week,updated:Some(Instant::now()),..Default::default()};
+    let event=|end|Event{id:String::new(),first:20261222,last:(end/1000000u64) as i32,ends:end,
+        subject:"Meeting".into(),when:"All day".into(),location:String::new(),body:None};
+    c.schedule.events=vec![event(20261222093000),event(20261223100000)];
+    c.rebuild();
+    assert_eq!(c.rows.len(),8);
+    assert_eq!(c.rows[0].event,None);
+    assert_eq!(c.rows[1].event,Some(0));
+    assert_eq!(c.rows[2].event,Some(1));
+    assert_eq!(c.rows[3].event,Some(1));
+    let morning=&c.schedule.events[0];
+    assert!(!morning.ended_today(c.day,(c.day,20261222092959)));
+    assert!(morning.ended_today(c.day,(c.day,20261222093000)));
+    assert!(!morning.ended_today(c.day,(c.day.days(1),20261223093000)));
+    assert!(!c.schedule.events[1].ended_today(c.day,(c.day,20261222235959)));
+    c.view=View::Year;
+    c.rebuild();
+    assert!(c.rows.is_empty());
+    assert_eq!(c.cell(0).key(),20260122);
+    assert_eq!(c.cell(11).key(),20261222);
 }

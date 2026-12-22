@@ -33,7 +33,7 @@ fn get(uri:&Uri, limit:usize, installer:bool)->Result<Vec<u8>,String>{
     let target=wide(&format!("{}{}",uri.Path().map_err(|_|"Invalid path.")?,uri.Query().map_err(|_|"Invalid query.")?));
     let port=u16::try_from(uri.Port().map_err(|_|"Invalid port.")?).map_err(|_|"Invalid port.")?;
     unsafe {
-        let session=Handle::new(WinHttpOpen(wide("Buddy").as_ptr(),4,null(),null(),0))?;
+        let session=Handle::new(WinHttpOpen(wide(concat!("Buddy-Work-Rust/",env!("CARGO_PKG_VERSION"))).as_ptr(),4,null(),null(),0))?;
         if WinHttpSetTimeouts(session.0,10000,10000,10000,10000)==0 {return Err("Unable to set HTTPS timeouts.".into());}
         let conn=Handle::new(WinHttpConnect(session.0,host.as_ptr(),port,0))?;
         let req=Handle::new(WinHttpOpenRequest(conn.0,wide("GET").as_ptr(),target.as_ptr(),null(),null(),null(),0x00800000))?;
@@ -61,7 +61,7 @@ fn order(version:&str)->Option<(u32,u32,u32,bool,u32)>{
     v.next().is_none().then_some(out)
 }
 const REPO: &str = "AaronCampbellit/Buddy-Work-Rust";
-const PAGE_SIZE: usize = 50;
+const PAGE_SIZE: usize = 100;
 const INSTALLERS: [&str; 2] = ["Buddy-Setup-x64.exe", "Buddy-Work-Rust-Setup-x64.exe"];
 
 #[derive(serde::Deserialize)]
@@ -135,7 +135,7 @@ fn compare(version: &str, download: String, current: &str) -> Outcome {
 }
 
 #[derive(Clone)]
-pub(super) struct Installer {url:String,sha256:String,size:usize}
+pub(super) struct Installer {url:String,sha256:String,size:Option<usize>}
 
 fn github_update(releases:Releases,current:&str,built:&str)->Outcome{
     let tag=releases.versioned.tag_name.trim_start_matches('v');
@@ -157,7 +157,7 @@ fn github_update(releases:Releases,current:&str,built:&str)->Outcome{
         if let (Some(digest),Some(size))=(&asset.digest,asset.size){
             let sha256=digest.strip_prefix("sha256:").filter(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit()))
                 .ok_or("Invalid GitHub installer checksum.")?;
-            view.installer=Some(Installer{url:url.clone(),sha256:sha256.to_ascii_lowercase(),size});
+            view.installer=Some(Installer{url:url.clone(),sha256:sha256.to_ascii_lowercase(),size:Some(size)});
         }
     }
     Ok(view)
@@ -165,11 +165,12 @@ fn github_update(releases:Releases,current:&str,built:&str)->Outcome{
 
 fn verified(install:&Installer,bytes:&[u8])->bool{
     use sha2::{Digest,Sha256};
-    bytes.len()==install.size && format!("{:x}",Sha256::digest(bytes))==install.sha256
+    !bytes.is_empty() && install.size.is_none_or(|n|bytes.len()==n) && format!("{:x}",Sha256::digest(bytes))==install.sha256
 }
 fn fetch_installer(install:&Installer)->Result<Vec<u8>,String>{
-    if !(1..=128*1024*1024).contains(&install.size){return Err("Invalid installer size.".into())}
-    let bytes=get(&url(&install.url)?,install.size,true)?;
+    let limit=install.size.unwrap_or(128*1024*1024);
+    if !(1..=128*1024*1024).contains(&limit){return Err("Invalid installer size.".into())}
+    let bytes=get(&url(&install.url)?,limit,true)?;
     if !verified(install,&bytes){return Err("Installer verification failed. Nothing was saved.".into())}
     Ok(bytes)
 }
@@ -202,14 +203,69 @@ pub(super) fn check() -> Outcome {
         let data = get(&url(&endpoint.to_string_lossy())?, 64 * 1024,false)?;
         return manifest_update(&data, current);
     }
-    github_check(current,&build_date())
+    // Shared networks can exhaust the anonymous GitHub API quota.
+    use std::{sync::Mutex,time::{Duration,Instant}};
+    static RECENT:Mutex<Option<(Instant,View)>>=Mutex::new(None);
+    if let Some((at,last))=&*RECENT.lock().unwrap(){
+        if at.elapsed()<Duration::from_secs(60){return Ok(last.clone())}
+    }
+    let result=github_check(current,&build_date())?;
+    *RECENT.lock().unwrap()=Some((Instant::now(),result.clone()));
+    Ok(result)
 }
 fn github_check(current:&str,built:&str)->Outcome{
     let release = latest_github_release(|page| {
         let endpoint = format!("https://api.github.com/repos/{REPO}/releases?per_page={PAGE_SIZE}&page={page}");
         get(&url(&endpoint)?, 8 * 1024 * 1024,false)
-    })?;
-    github_update(release, current,built)
+    });
+    resolve_release(release,current,built)
+}
+
+fn resolve_release(release:Result<Releases,String>,current:&str,built:&str)->Outcome{
+    match release{
+        Ok(releases)=>github_update(releases,current,built),
+        Err(api)=>feed_check(current,|endpoint,asset|{
+            get(&url(endpoint)?,if asset{64*1024}else{2*1024*1024},asset)
+        }).or_else(|feed|Ok(View{
+            status:format!("Could not check GitHub. API failed. {api} Release feed failed. {feed} Choose Open release to check manually."),
+            url:Some(format!("https://github.com/{REPO}/releases")),..Default::default()
+        })),
+    }
+}
+
+// The public Atom feed is served independently of the REST API. Only use
+// version tags from this repository's entry links, never links in release notes.
+fn feed_check(current:&str,mut fetch:impl FnMut(&str,bool)->Result<Vec<u8>,String>)->Outcome{
+    let base=format!("https://github.com/{REPO}/releases");
+    let feed=fetch(&format!("{base}.atom"),false)?;
+    let xml=std::str::from_utf8(&feed).map_err(|_|"Invalid release feed.")?;
+    let prefix=format!("href=\"{base}/tag/");
+    let (_,tag,version)=xml.split("<entry>").skip(1).filter_map(|entry|{
+        let header=entry.split_once("</entry>")?.0.split("<content").next()?;
+        let link=header.split("<link ").skip(1).find_map(|s|s.split_once('>')?.0.split_once(&prefix).map(|p|p.1))?;
+        let tag=link.split_once('"')?.0;
+        let version=tag.strip_prefix('v').unwrap_or(tag);
+        if !version.bytes().all(|b|b.is_ascii_digit() || b".-beta".contains(&b)){return None}
+        Some((order(version)?,tag,version))
+    }).max_by_key(|v|v.0).ok_or("No versioned releases in GitHub feed.")?;
+    let mut view=compare(version,format!("{base}/tag/{tag}"),current)?;
+    if view.url.is_some(){
+        // The feed has no asset metadata. Offer a direct download only with
+        // the publisher's checksum for this exact release and installer.
+        let assets=format!("{base}/download/{tag}");
+        let sums=fetch(&format!("{assets}/checksums.sha256"),true).unwrap_or_default();
+        let name=INSTALLERS[0];
+        let hash=std::str::from_utf8(&sums).unwrap_or_default().lines().find_map(|line|{
+            let mut fields=line.split_whitespace();
+            let digest=fields.next()?;
+            (fields.next()==Some(name) && fields.next().is_none() && digest.len()==64 &&
+                digest.bytes().all(|b|b.is_ascii_hexdigit())).then(||digest.to_ascii_lowercase())
+        });
+        if let Some(sha256)=hash{
+            view.installer=Some(Installer{url:format!("{assets}/{name}"),sha256,size:None});
+        }
+    }
+    Ok(view)
 }
 
 #[cfg(test)]
@@ -220,6 +276,22 @@ mod tests {
     fn github(tag: &str, draft: bool, names: &[&str]) -> Value {
         let assets = names.iter().map(|name| json!({"name": name, "state": "uploaded"})).collect::<Vec<_>>();
         json!({"tag_name": tag, "draft": draft, "assets": assets})
+    }
+
+    #[test]
+    fn feed_only_uses_repo_versions_and_the_matching_installer_digest(){
+        let entry=|repo:&str,v:&str|format!(r#"<entry><link href="https://github.com/{repo}/releases/tag/v{v}"/><content>text</content></entry>"#);
+        let feed=entry(REPO,"2.1.0-beta.9")+&entry("someone/else","7.0.0")+&entry(REPO,"2.1.0-beta.10")+&entry(REPO,"3.0.0/other");
+        let check=|current:&str,sums:&str|feed_check(current,|endpoint,asset|{
+            if !asset{return Ok(feed.as_bytes().to_vec())}
+            assert!(endpoint.ends_with("/download/v2.1.0-beta.10/checksums.sha256"));
+            Ok(sums.as_bytes().to_vec())
+        }).unwrap();
+        assert!(check("2.1.0","").url.is_none());
+        assert!(check("2.0.0",&format!("{}  other.exe","a".repeat(64))).installer.is_none());
+        let view=check("2.0.0",&format!("{}  Buddy-Setup-x64.exe","a".repeat(64)));
+        assert!(view.url.unwrap().ends_with("v2.1.0-beta.10"));
+        assert!(!verified(&view.installer.unwrap(),b"wrong"));
     }
 
     #[test]
@@ -278,6 +350,10 @@ mod tests {
         let installer=latest.installer.unwrap();
         let mut bytes=fetch_installer(&installer).unwrap();
         println!("Verified {} bytes from {}",bytes.len(),installer.url);
+        let feed=resolve_release(Err("HTTP 403".into()),"0.1.1-beta.58","").unwrap();
+        let backup=feed.installer.unwrap();
+        assert!(verified(&backup,&bytes));
+        println!("Verified automatic HTTP 403 fallback and checksum for {}",backup.url);
         bytes[0]^=1;
         assert!(!verified(&installer,&bytes));
         let current=github_check(env!("CARGO_PKG_VERSION"),&build_date()).unwrap();

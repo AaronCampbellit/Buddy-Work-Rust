@@ -1653,6 +1653,8 @@ fn search_resume_calendar_and_quick_settings(){
         assert_eq!(shown(control(3986)),0);
         assert_eq!(ui::window_text(control(4022),50),"December 22, 2026");
         capture("calendar-month",hwnd,island::frame().body);
+        with_ui(|u|{u.navigate("notes");u.navigate("calendar");u.calendar_tick();});
+        assert_eq!(event_count(),2,"returning to Calendar reuses the cached schedule");
         let select_event=|row|with_ui(|u|{u.select_row(row);u.command(ui::LIST,LBN_SELCHANGE as u16);});
         select_event(0);
         assert_eq!(shown(events),0);
@@ -1671,14 +1673,39 @@ fn search_resume_calendar_and_quick_settings(){
         click(4022);
         click(3987);
         assert_eq!(shown(control(4007)),0);
-        assert_eq!(event_count(),2);
+        assert_eq!(event_count(),8,"seven days plus the second event on Tuesday");
         capture("calendar-week",hwnd,island::frame().body);
-        click(3980);assert_eq!(event_count(),1);
-        click(3982);assert_eq!(event_count(),2);
+        select_event(1);
+        assert!(ui::window_text(control(3986),1024).contains("meet.example.org"));
+        assert_ne!(shown(events),0);
+        capture("calendar-week-event",hwnd,island::frame().body);
+        click(3984);
+        click(3980);assert_eq!(event_count(),7);
+        click(3982);assert_eq!(event_count(),8);
         click(3989);
         assert_eq!(ui::window_text(control(4011),50),"December 2026");
         capture("calendar-year",hwnd,island::frame().body);
-        click(4011);
+        // Wednesday, Dec 23 in the fourth week of the miniature December.
+        let december_day=|button,column|{
+            let mut bounds=RECT::default();GetClientRect(button,&mut bounds);
+            let x=bounds.right*(2*column+1)/14;
+            let point=(x | ((bounds.bottom*2/3)<<16)) as isize;
+            SendMessageW(button,WM_LBUTTONDOWN,1,point);
+            SendMessageW(button,WM_LBUTTONUP,0,point);
+        };
+        december_day(control(4011),2);
+        assert_eq!(event_count(),1);
+        click(4022);click(3989);
+        with_ui(|u|{
+            u.navigate("settings");
+            core::set(u,"fiscalStart","07-01");core::set(u,"fiscalEnd","06-30");
+            u.navigate("calendar");
+        });
+        assert_eq!(ui::window_text(control(4000),50),"July 2026");
+        assert_eq!(ui::window_text(control(4011),50),"June 2027");
+        capture("calendar-fiscal",hwnd,island::frame().body);
+        // Select Tuesday, Dec 22 in the fiscal grid.
+        december_day(control(4005),1);
         assert_eq!(event_count(),2);
         assert_ne!(shown(control(4022)),0);
         click(3982);
@@ -1701,6 +1728,7 @@ fn search_resume_calendar_and_quick_settings(){
         let content=control(3211);
         let has_setting=|name:&str|!FindWindowExW(content,null_mut(),null(),wide(name).as_ptr()).is_null();
         assert!(has_setting("Classic Outlook calendar") && has_setting("Capture 15 seconds"));
+        assert!(has_setting("Fiscal year start") && has_setting("Fiscal year end"));
         SendMessageW(GetDlgItem(control(3210),3202),BM_CLICK,0,0);
         assert!(has_setting("Minimized width") && has_setting("Minimized height"));
         capture("size-settings",hwnd,island::frame().body);
