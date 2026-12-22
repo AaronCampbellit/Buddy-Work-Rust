@@ -377,8 +377,11 @@ pub fn tray(ui:&Ui,create:bool){
         if !create {Shell_NotifyIconW(NIM_DELETE,&n);return}
         n.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP;
         n.uCallbackMessage=CALLBACK;
-        n.hIcon=LoadIconW(GetModuleHandleW(null()),101usize as _);
-        if n.hIcon.is_null(){n.hIcon=LoadIconW(null_mut(),IDI_APPLICATION);}
+        // Request a small native frame for the taskbar's DPI. Explorer copies
+        // the supplied HICON synchronously. Only the LoadImage result is ours.
+        let icon=LoadImageW(GetModuleHandleW(null()),101usize as _,IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_DEFAULTCOLOR);
+        n.hIcon=if icon.is_null(){LoadIconW(null_mut(),IDI_APPLICATION)}else{icon};
         let tip=wide("Buddy");
         n.szTip[..tip.len()].copy_from_slice(&tip);
         // Explorer can be starting at sign-in or rebuilding the notification area.
@@ -386,6 +389,7 @@ pub fn tray(ui:&Ui,create:bool){
         if Shell_NotifyIconW(NIM_ADD,&n)==0 && Shell_NotifyIconW(NIM_MODIFY,&n)==0{
             SetTimer(ui.hwnd.0,TRAY_RETRY,3000,None);
         }
+        if !icon.is_null(){DestroyIcon(icon);}
     }
 }
 pub fn balloon(ui:&Ui,title:&str,body:&str){if ui.isolated{return}let mut n=tray_data(ui);n.uFlags=NIF_INFO;n.dwInfoFlags=NIIF_INFO;

@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-work-native"
-version = "0.1.1-beta.59"
+version = "0.1.1-beta.60"
 dependencies = [
  "html5gum",
  "image",

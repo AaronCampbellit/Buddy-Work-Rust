@@ -403,7 +403,7 @@ impl Ui {
                 focus_order.extend(navigation.iter().map(|&(h,_)|h).filter(|&h|h!=self.collapse));
                 match self.page {
                     "home"=>{focus_order.push(self.home_pick);if let Some(view)=self.home_note_view(){focus_order.push(view.editor);}focus_order.push(self.buttons[0]);focus_order.extend(self.home_media_tabs());}
-                    "calendar"=>{focus_order.extend(self.calendar_controls()[..6].iter().copied());focus_order.extend([self.list,self.calendar_controls()[6]]);}
+                    "calendar"=>{focus_order.extend(self.calendar_controls().iter().copied());focus_order.push(self.list);}
                     "media"=>focus_order.extend(self.home_media_tabs()),
                     "notes"=>{focus_order.extend(self.note_tab_stops());}
                     "markup" if self.markup.is_some()=>focus_order.push(self.markup.as_ref().unwrap().hwnd),
@@ -598,6 +598,7 @@ impl Ui {
             return true
         }
         if di.CtlType!=ODT_BUTTON{return false}
+        if self.draw_calendar_button(di){return true}
         let hot=di.itemState&(ODS_HOTLIGHT|ODS_SELECTED)!=0 || chrome::hovered(di.hwndItem);
         let tw=r.right-r.left;let th=r.bottom-r.top;
         let mut name=if (HEAD..HEAD+HEADER.len() as u16).contains(&id){String::new()}else{window_text(di.hwndItem,8192)};
@@ -628,7 +629,7 @@ impl Ui {
             text(dc,caption,&self.compact_caption(),self.fonts[4],ink,CENTER);
             if focus{let mut ring=inset(r,p(5));unsafe{DrawFocusRect(dc,&mut ring);}}
             return true
-        }else if (calendar::FIRST..=calendar::LAST).contains(&id)||(diagnostics::CAPTURE..=diagnostics::DOWNLOAD).contains(&id){
+        }else if (diagnostics::CAPTURE..=diagnostics::DOWNLOAD).contains(&id){
             face=control;line=edge;
             if di.itemState&windows_sys::Win32::UI::Controls::ODS_DISABLED!=0 {color=muted;face=bg;}
         }else if id==HOME_PICK{

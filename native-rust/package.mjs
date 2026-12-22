@@ -47,6 +47,8 @@ const work=await mkdtemp(path.join(output,"pack-"));
 try {
   await mkdir(app);
   await copyFile(binary,path.join(app,"Buddy.exe"));
+  // Use a distinct shell icon path so an upgrade replaces cached executable icons.
+  await copyFile(path.join(here,"buddy.ico"),path.join(app,"Buddy.ico"));
   for (const relative of ["BuddyCameraHost.exe","BuddyCameraSource.dll","ai/manifest.json","ai/onnxruntime.dll","ai/onnxruntime_providers_shared.dll","ai/person-segmentation.onnx","ai/ONNX-RUNTIME-LICENSE.txt","ai/ONNX-RUNTIME-NOTICES.txt","ai/PERSON-MODEL-LICENSE.txt"]) {
     const buf=await readFile(path.join(camera,relative));
     if(createHash("sha256").update(buf).digest("hex")!==cameraManifest.hashes[relative]) throw Error("Camera verification failed for "+relative);

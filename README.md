@@ -4,11 +4,19 @@
 
 Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the tray icon and choose **Workspaces** to open a page.
 
-**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.59 release notes and checksums][release]
+**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.60 release notes and checksums][release]
 
 Quit Buddy before running `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`.
 
 [Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
+
+## What changed in beta.60
+
+Buddy uses a blue folded B with a pill-shaped island in the notification area and Start menu. The installer refreshes the Start shortcut on upgrade. Windows can place the tray icon under the hidden icons arrow.
+
+To enable **Calendar**, open Classic Outlook and sign in, then turn on **Settings → General → Classic Outlook calendar**. The calendar starts off. It reads the default Outlook calendar locally and keeps events in memory while the tab is open.
+
+In **Calendar**, choose **Month** to see dates with event markers or **Week** to see daily counts. **Year** lets you jump to a month. Use the arrows to change periods or **Today** to return to the current date. Select a date to see its events on the right. Select an event to read its details in that pane, then choose **Back** to see the day's events again. **Open link** lists meeting links.
 
 ## What changed in beta.59
 
@@ -18,7 +26,7 @@ Right-click the island header for quick settings. Choose a duration below **Hide
 
 In **Notes**, type a word or phrase to filter titles and bodies. Use the arrows under Search, **Enter**, or **Shift+Enter** to visit matches in sidebar order. The counter includes every matching note. Highlights stay visible when you select another result and disappear when you clear Search.
 
-To use **Calendar**, open Classic Outlook and sign in, then turn on **Settings → General → Classic Outlook calendar**. Select the Calendar tab to see the next seven days. Use **Previous**, **Today**, and **Next** to change weeks. Select an event to read it, double-click to expand its details, or use **Open link** to choose a web address. The calendar starts off. It reads the default Outlook profile locally and keeps event data in memory while that workspace is open.
+Beta.59 introduced the optional Classic Outlook calendar with a seven-day agenda.
 
 In **Settings → Island**, set **Minimized width** to **Auto** to fit the caption or enter a width from 50 to 840. Set **Minimized height** from 24 to 160 (default 40). These dimensions follow display scaling and leave the expanded view unchanged. A fixed width can shorten long captions. By default the compact island shows the date and time. Starting a focus timer or the stopwatch adds its readout alongside the clock, and both can appear together. Stopping them shrinks the island again. Moving the pointer away collapses an unpinned island even when a text field has focus. Open the island to reach the notification bell.
 
@@ -237,9 +245,9 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.59/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.59/Buddy-Portable-x64.zip
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.60/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.60/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.59
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.60
 
 [pages-video]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Workspaces.mp4

@@ -2,6 +2,7 @@ Unicode true
 !include LogicLib.nsh
 !include Win\COM.nsh
 Name "Buddy"
+Icon "${PAYLOAD}\Buddy.ico"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Buddy"
 !define Registration "Software\Microsoft\Windows\CurrentVersion\Uninstall\BuddyWorkRustPrototype"
@@ -125,7 +126,9 @@ Section
   FileWrite $0 "BuddyWorkRustPrototype"
   FileClose $0
   WriteUninstaller "$INSTDIR\Uninstall Buddy.exe"
-  CreateShortcut "$ShortcutPath" "$INSTDIR\Buddy.exe"
+  CreateShortcut "$ShortcutPath" "$INSTDIR\Buddy.exe" "" "$INSTDIR\Buddy.ico" 0
+  ; Let Explorer refresh this shortcut after upgrades.
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x5, w "$ShortcutPath", p 0)'
   ${If} $ShortcutPath == "$SMPROGRAMS\Buddy.lnk"
     StrCpy $ShortcutPath "$SMPROGRAMS\Buddy-Work-Rust\Buddy.lnk"
     Call DeleteOwnedShortcut
@@ -141,7 +144,7 @@ Section
   Delete "$INSTDIR\Uninstall Buddy Work Rust.exe"
   WriteRegStr HKCU "${Registration}" "DisplayName" "Buddy"
   WriteRegStr HKCU "${Registration}" "DisplayVersion" "${BUDDYVERSION}"
-  WriteRegStr HKCU "${Registration}" "DisplayIcon" "$INSTDIR\Buddy.exe"
+  WriteRegStr HKCU "${Registration}" "DisplayIcon" "$INSTDIR\Buddy.ico"
   WriteRegStr HKCU "${Registration}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${Registration}" "UninstallString" '"$INSTDIR\Uninstall Buddy.exe"'
 SectionEnd
