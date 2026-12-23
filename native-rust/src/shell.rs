@@ -450,7 +450,7 @@ fn show_menu(ui:&mut Ui,mouse:POINT){unsafe{
     let pinned=INTERACTION.with(|i|i.borrow().pinned);
     AppendMenuW(m,MF_STRING|if pinned{MF_CHECKED}else{0},8,wide("Pin island open").as_ptr());
     item(4,"Hide temporarily");
-    item(9,"Agent Mode blackout  ·  Ctrl+Alt+B to return");
+    item(9,"Agent Mode blackout  ·  Double-click or Ctrl+Alt+B to exit");
     item(5,"Next display");
 
     let mut shortcuts=Vec::new();

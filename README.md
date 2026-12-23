@@ -4,17 +4,19 @@
 
 Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the tray icon and choose **Workspaces** to open a page.
 
-**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.64 release notes and checksums][release]
+**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.65 release notes and checksums][release]
 
 Quit Buddy before running `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`.
 
 [Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
 
-## Agent Mode blackout in beta.64
+## Agent Mode blackout in beta.65
 
-Right-click the island header or Buddy’s tray icon and choose **Agent Mode blackout**. Press **Ctrl+Alt+B** to see your screens again. Buddy checks that it can register this shortcut before covering your screens.
+Right-click the island header or Buddy’s tray icon and choose **Agent Mode blackout**. Buddy hides the pointer. Double-click the left mouse button or press **Ctrl+Alt+B** to return.
 
-Mouse clicks, including double-clicks, and typing still reach the desktop. **Esc** goes to the app you’re using. Anyone at the keyboard can interact with your computer. Use **Win+L** when you need to secure it.
+Buddy consumes physical left clicks while the cover is up so waking the screens won’t click an unseen control. Mouse events marked by Windows as injected pass through to the desktop. Agents that use a hardware mouse or a virtual device that appears physical may still wake the screens.
+
+Typing, right-clicks, and scrolling can still interact with the desktop. Use **Win+L** when you need to secure your computer.
 
 Buddy asks Windows to exclude the black cover from compatible screenshot tools. Test your agent’s screenshot method before leaving it unattended. Screen sharing and recordings that honor this setting can still show your desktop to others.
 
@@ -34,12 +36,15 @@ After an image copy, Buddy checks for a banner covering the island and briefly b
 
 ## Customize Home
 
-Select **Customize** beside the Home note. Choose which cards to show and use the arrows to move them earlier or later in reading order. Move Notes to the left or right, or hide it for a two-column view. Select **Save** to keep the layout or **Cancel** to discard changes. You can also turn off every card and use the full width for Notes.
+Go to **Settings → General → Customize Home**. Turn sections on or off and use the arrows to reorder them. Put Notes on the left or right, hide it for a two-column dashboard, or turn off all the sections to give Notes the full width.
+
+Select **Choose items** to pick individual Quick Access shortcuts and pinned clipboard items. Checking an item turns its section on. Use **Back to layout** to continue arranging cards. **Save** applies the layout and selections together. **Cancel** discards the changes.
 
 - Hover over a note to scroll it without clicking. The cards scroll separately.
-- **Quick Access** opens your shortcuts in shelf order. **Reminders** opens the selected note.
-- **Pinned clipboard** is off by default. Turn it on to preview pinned items and select one to copy. Unpinned history stays off Home.
-- **Today’s calendar** shows the next or ongoing appointment when Classic Outlook is enabled. Choose the card to open today's agenda. **Clock** shows the local time, date and week number.
+- **Quick Access** shows the items you choose in shelf order. Click one to launch the app, website, file, or folder.
+- **Pinned clipboard** only shows items you’ve pinned in Clipboard and selected for Home. Click an item to copy it, including links and images.
+- **Today’s calendar** lists the day’s events from Classic Outlook, including past and all-day events. Click an event to read the details in Calendar.
+- **Reminders** opens the selected note. **Clock** shows local time, date, and week number.
 - **Timers** shows the current focus or break countdown and stopwatch. Select it for timer controls.
 
 ## Calendar
@@ -297,9 +302,9 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.64/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.64/Buddy-Portable-x64.zip
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.65/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.65/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.64
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.65
 
 [pages-video]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Workspaces.mp4

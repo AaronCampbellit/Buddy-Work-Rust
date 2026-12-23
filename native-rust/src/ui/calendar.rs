@@ -264,19 +264,32 @@ impl Ui{
             None=>format!("Week {}",today.iso_week()),
         }
     }
-    pub(super) fn today_summary(&self)->String{
-        if !self.calendar_enabled(){return "Enable Classic Outlook in Settings".into()}
-        let (today,now)=Date::now();
+    pub(super) fn today_events(&self)->Result<Vec<(usize,String,String,bool)>,&'static str>{
+        if !self.calendar_enabled(){return Err("Enable Classic Outlook in Settings")}
         let c=&self.calendar;
+        let today=c.today();
         if c.updated.is_none() || !c.grid.is_some_and(|g|g.key()<=today.key() && today.key()<g.days(42).key()){
-            return if c.error.is_some(){"Outlook unavailable · Open calendar"}else{"Loading today’s events…"}.into()
+            return Err(if c.error.is_some(){"Outlook unavailable · Open calendar"}else{"Loading today’s events…"})
         }
-        c.schedule.events.iter().find(|e|e.on(today)&&e.ends>now)
-            .map(|e|format!("{}  ·  {}",e.when,e.subject)).unwrap_or_else(||"No more events today".into())
+        let now=Date::now();
+        Ok(c.schedule.events.iter().enumerate().filter(|(_,e)|e.on(today))
+            .map(|(i,e)|(i,e.when.clone(),e.subject.clone(),e.ended_today(today,now))).collect())
+    }
+    pub(super) fn open_home_event(&mut self,index:usize){
+        if !self.calendar_enabled(){return}
+        let today=self.calendar.today();
+        if !self.calendar.schedule.events.get(index).is_some_and(|e|e.on(today)){return}
+        self.open_today();
+        if self.page=="calendar" && self.calendar.schedule.events.get(index).is_some_and(|e|e.on(today)){
+            self.calendar.detail=Some(index);
+            self.calendar.description=None;
+            self.fetch_description();
+            self.layout();
+        }
     }
     pub(super) fn open_today(&mut self){
         if !self.calendar_enabled(){self.navigate("settings");return}
-        self.calendar.day=Date::default();
+        self.calendar.day=self.calendar.today();
         self.navigate("calendar");
         if self.calendar.view==View::Year{
             self.calendar.view=View::Month;
@@ -290,9 +303,11 @@ impl Ui{
         let visible=self.page=="calendar";
         let home=self.home_agenda_enabled();
         if home {
-            let today=Date::default();
+            let today=self.calendar.today();
             let c=&self.calendar;
-            let covers=c.grid.is_some_and(|start|start.key()<=today.key() && today.key()<start.days(42).key());
+            // Use the same month grid as open_today so opening a Home event
+            // also works when today falls in the previous month's trailing week.
+            let covers=c.grid==Some(today.grid_start());
             if !covers || (c.pending.is_none() && c.error.is_none() && c.updated.is_none_or(|t|t.elapsed()>=TTL)){
                 // Refresh the schedule without changing the selected Calendar date.
                 if !covers{
@@ -506,6 +521,11 @@ impl Ui {
                 subject:format!("Meeting {i}"),when:"Afternoon".into(),location:String::new(),body:Some(String::new())});
         }
         self.choose_day(day);
+        self.layout();
+    }
+    pub(crate) fn sample_home_agenda(&mut self){
+        self.sample_agenda();
+        self.calendar.sample_today=Some(self.calendar.day);
         self.layout();
     }
     pub(crate) fn sample_agenda(&mut self){

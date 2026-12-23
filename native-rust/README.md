@@ -7,7 +7,8 @@ Buddy.exe implements the work edition with Win32 controls, native Windows servic
 | Feature | Windows or external access |
 | --- | --- |
 | Compact island, tray, settings and display placement | Uses a per-session hotkey, display information, and foreground window information for fullscreen and app exclusions. Optional startup writes the current user's Run entry. |
-| Agent Mode blackout | Registers Ctrl+Alt+B while active and asks Windows to keep the computer and displays awake. The cover passes input through and is excluded from compatible screen captures. The desktop remains unlocked and may be visible in screen shares. |
+| Agent Mode blackout | While active, hides the system cursor, registers Ctrl+Alt+B, and requests that the computer and displays stay awake. A temporary mouse hook consumes physical left clicks to detect a double-click. Windows-marked injected input passes through. Compatible capture tools can still see the unlocked desktop. |
+| Home | Choose individual Quick Access items and clipboard pins in Settings. Home stores selection fingerprints in the local profile. The calendar card uses the in-memory Outlook schedule. |
 | Notes, reminders, Pomodoro, stopwatch, laps and widgets | Stores notes and settings with Windows current-user data protection. Reminders use the local tray. |
 | Quick Access, file shelf and Downloads | Reads the signed-in user's Downloads directory and the files or folders they add. Shelf copies are ordinary files in the selected storage location. Opening saved items uses their associated Windows app. |
 | Clipboard history, image markup and OCR | Reads the Windows clipboard while services are active. Protected profile files hold retained text and images. Image annotations, exports and Latin-script OCR run locally. Opening or copying a selection is a user action. |

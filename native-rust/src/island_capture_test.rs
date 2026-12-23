@@ -1805,10 +1805,10 @@ fn fiscal_pickers_change_only_the_chosen_boundary(){
                 assert_eq!(core::setting(u,"fiscalEnd",""),end);
             });
         };
-        pick(3244,20261026,"2026-10-26","");
-        pick(3245,20271031,"2026-10-26","2027-10-31");
-        pick(3244,20261102,"2026-11-02","2027-10-31");
-        pick(3245,99,"2026-11-02","");
+        pick(3245,20261026,"2026-10-26","");
+        pick(3246,20271031,"2026-10-26","2027-10-31");
+        pick(3245,20261102,"2026-11-02","2027-10-31");
+        pick(3246,99,"2026-11-02","");
         close_app(hwnd);
     });
     fs::remove_dir_all(folder).unwrap();
@@ -1926,16 +1926,35 @@ fn home_hover_scroll(){
         let reminder=(core::now()+60_000*25).to_string();
         data.insert("notes".into(),vec![["demo","Weekly review",&body,"0",&stamp,&reminder,&stamp].map(str::to_owned).to_vec()]);
         let h=create_window_with_records(&folder,true,&[],Some(data));
-        with_ui(|u|u.sample_agenda());
+        with_ui(|u|{u.seed_home_picks();u.sample_home_agenda();});
         let dashboard=GetDlgItem(h,4103);
         let item=|id|GetDlgItem(dashboard,id);
         let capture=|name|{
             if let Some(dir)=env::var_os("BUDDY_UI_CAPTURE_DIR"){save(Path::new(&dir),name,&render(h,island::frame().body));}
         };
         capture("home-overview");
-        assert!(ui::window_text(item(4113),512).contains("Project wiki"));
-        let pinned=ui::window_text(item(4116),512);
+        assert_eq!(GetWindowLongW(GetDlgItem(h,4100),GWL_STYLE)as u32&WS_VISIBLE,0);
+        assert!(ui::window_text(item(4200),512).contains("Project review"));
+        assert!(ui::window_text(item(4201),512).contains("Design workshop"));
+        assert!(ui::window_text(item(4202),512).contains("Project wiki"));
+        let pinned=ui::window_text(item(4203),512);
         assert!(pinned.contains("Meeting room 204")&&!pinned.contains("Hidden entry"),"{pinned}");
+        with_ui(|u|{u.records.get_mut("clipboard").unwrap().reverse();u.records.get_mut("quick").unwrap().reverse();u.refresh_dashboard();});
+        assert_eq!(ui::window_text(item(4203),512),pinned);
+        assert!(ui::window_text(item(4202),512).contains("Project wiki"));
+        SendMessageW(item(4203),BM_CLICK,0,0);
+        assert_eq!(read_ui(|u|u.page),Some("home"));
+        {
+            use windows_sys::Win32::System::{DataExchange::*,Memory::*,Ole::CF_UNICODETEXT};
+            assert_ne!(OpenClipboard(h),0);
+            let data=GetClipboardData(CF_UNICODETEXT as u32);
+            assert!(!data.is_null());
+            let ptr=GlobalLock(data) as *const u16;
+            let text=std::slice::from_raw_parts(ptr,GlobalSize(data)/2);
+            let value=String::from_utf16_lossy(&text[..text.iter().position(|v|*v==0).unwrap()]);
+            GlobalUnlock(data);CloseClipboard();
+            assert_eq!(value,"Meeting room 204");
+        }
         let editor=GetDlgItem(h,inline_images::HOME_BODY as _);
         assert!(!editor.is_null());
         let focus=GetFocus();
@@ -1975,7 +1994,20 @@ fn home_hover_scroll(){
         SendMessageW(editor,WM_MOUSEWHEEL,120<<16,pt);
         assert!(pos()<third);
         let click=|target|{SendMessageW(target,BM_CLICK,0,0);};
-        click(GetDlgItem(h,4100));
+        let customize=||{
+            with_ui(|u|u.navigate("settings"));
+            let button=GetDlgItem(GetDlgItem(h,3211),3241);
+            assert_eq!(ui::window_text(button,128),"Customize Home");
+            click(button);
+        };
+        customize();
+        click(GetDlgItem(h,4104));
+        assert!(ui::window_text(item(4202),128).contains("Selected"));
+        assert!(ui::window_text(item(4204),128).contains("Selected"));
+        click(item(4201));
+        assert!(ui::window_text(item(4201),128).contains("Selected"));
+        capture("home-choices");
+        click(GetDlgItem(h,4104));
         assert!(ui::window_text(item(4110),128).contains("calendar, on"));
         click(item(4112));
         assert!(ui::window_text(item(4110),128).contains("Quick Access, on"));
@@ -1983,8 +2015,14 @@ fn home_hover_scroll(){
         assert!(ui::window_text(item(4116),128).contains("clipboard, off"));
         capture("home-customize");
         click(GetDlgItem(h,4101));
+        assert_eq!(read_ui(|u|u.page),Some("settings"));
+        with_ui(|u|u.navigate("home"));
         assert!(ui::window_text(item(4110),128).contains("calendar"));
-        assert_eq!(ui::window_text(item(4116),512),pinned);
+        assert_eq!(ui::window_text(item(4203),512),pinned);
+        click(item(4201));
+        assert_eq!(read_ui(|u|u.page),Some("calendar"));
+        assert!(ui::window_text(GetDlgItem(h,3986),512).contains("Design workshop"));
+        with_ui(|u|u.navigate("home"));
         with_ui(|u|{
             core::set(u,"theme","light");u.apply_appearance();
             core::set(u,"homeLayout","hidden|agenda,quick,pinned,reminders,timers,clock");
@@ -1993,7 +2031,7 @@ fn home_hover_scroll(){
         assert_eq!(GetWindowLongW(editor,GWL_STYLE)as u32 & WS_VISIBLE,0);
         capture("home-grid");
         let config=read_ui(|u|core::setting(u,"homeLayout","").to_owned()).unwrap();
-        click(GetDlgItem(h,4100));
+        customize();
         click(item(4110));
         with_ui(|u|u.read_error=Some("Read-only test profile".into()));
         click(GetDlgItem(h,4100));
@@ -2001,6 +2039,7 @@ fn home_hover_scroll(){
         with_ui(|u|{u.read_error=None;});
         click(GetDlgItem(h,4101));
         with_ui(|u|{
+            u.navigate("home");
             core::set(u,"homeLayout","right|reminders,clock,-pinned,-agenda,-quick,-timers");
             core::set(u,"theme","dark");u.apply_appearance();u.layout();
         });
@@ -2102,7 +2141,7 @@ fn blackout_passes_input_and_scopes_keep_awake_to_agent_mode(){
         let grid=FindWindowW(windows_sys::w!("BuddyIslandQuickSettings"),null());
         let button=GetDlgItem(grid,11);
         let caption=ui::window_text(button,100);
-        assert!(caption.contains("Agent Mode") && caption.contains("Ctrl+Alt+B"));
+        assert!(caption.contains("Agent Mode") && caption.contains("Double-click") && caption.contains("Ctrl+Alt+B"));
         if let Some(dir)=env::var_os("BUDDY_UI_CAPTURE_DIR"){
             let mut area=RECT::default();GetClientRect(grid,&mut area);
             save(Path::new(&dir),"blackout-quick",&render(grid,area));
@@ -2148,6 +2187,10 @@ fn blackout_passes_input_and_scopes_keep_awake_to_agent_mode(){
         SendMessageW(hwnd,WM_HOTKEY,1,0);
         assert!(shell::blackout::active() && !shown(hwnd));
         SendMessageW(h,WM_HOTKEY,2,0);
+        assert!(cover().is_null() && shown(hwnd));
+        assert_eq!(SetThreadExecutionState(ES_CONTINUOUS),ES_CONTINUOUS);
+        with_ui(start);
+        shell::blackout::test_double_click();
         assert!(cover().is_null() && shown(hwnd));
         assert_eq!(SetThreadExecutionState(ES_CONTINUOUS),ES_CONTINUOUS);
         with_ui(start);

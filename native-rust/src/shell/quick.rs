@@ -158,7 +158,7 @@ pub(super) fn show(ui:&Ui,at:POINT){unsafe{
             x,y,p(88),height,h,id as _,instance,null());
         chrome::install_button(button);
     }
-    let button=CreateWindowExW(0,windows_sys::w!("BUTTON"),windows_sys::w!("Agent Mode blackout · Stays awake  ·  Ctrl+Alt+B to exit"),
+    let button=CreateWindowExW(0,windows_sys::w!("BUTTON"),windows_sys::w!("Agent Mode blackout · Double-click or Ctrl+Alt+B to exit"),
         WS_VISIBLE|WS_CHILD|WS_TABSTOP|BS_OWNERDRAW as u32,p(10),p(292),p(276),p(50),h,BLACKOUT as _,instance,null());
     chrome::install_button(button);
     refresh(h,ui);

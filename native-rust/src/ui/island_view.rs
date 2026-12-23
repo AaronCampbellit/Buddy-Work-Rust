@@ -123,8 +123,9 @@ impl Ui {
     pub(super) fn panel_width(&self,w:i32)->i32 {if self.media_visible(){(w-self.px(10))*69/100}else{w}}
 
     pub(crate) fn home_wheel_target(&self,root:Handle,mut point:windows_sys::Win32::Foundation::POINT)->Option<Handle> {
-        if root!=self.hwnd.0 || self.page!="home" || !self.expanded || crate::island::frame().animating{return None}
+        if root!=self.hwnd.0 || (self.page!="home" && !self.editing_home()) || !self.expanded || crate::island::frame().animating{return None}
         if let Some(pane)=self.dashboard_wheel_target(point){return Some(pane)}
+        if self.editing_home(){return None}
         let editor=self.home_note_view()?.editor;
         unsafe {
             if GetWindowLongW(editor,GWL_STYLE) as u32 & WS_VISIBLE==0{return None}
@@ -342,13 +343,13 @@ impl Ui {
         if widgets_visible{self.widgets_page().layout(self,true,widget_bounds);}
         else if let Some(widgets)=self.widgets_page.get(){widgets.layout(self,false,widget_bounds);}
         self.layout_home_media(home || (open && self.page=="media"),widget_bounds);
-        self.layout_dashboard(home,content);
+        self.layout_dashboard(home || (open && self.editing_home()),content);
         let note_rect=if home{self.home_note_rect(content)}else{None};
         let show_note=note_rect.is_some();
         let card=note_rect.unwrap_or_default();
         let note_w=card.right-card.left-p(20);
         let note_left=card.left-content.left+p(10);
-        place(self.home_pick,show_note,note_left,top+p(12),note_w-p(100),p(27));
+        place(self.home_pick,show_note,note_left,top+p(12),note_w,p(27));
         let selected_home=show_note&&self.home_record().is_some();
         let (x,y,bw,bh)=if selected_home {(note_left,top+p(48),note_w,main_h-p(58))}
             else{(note_left+(note_w-p(101))/2,(top+p(39)+bottom-p(28))/2-p(2),p(101),p(28))};
@@ -384,7 +385,7 @@ impl Ui {
         }
         self.layout_calendar(open && self.page=="calendar",widget_bounds);
         self.layout_diagnostics(open && self.page=="diagnostics",widget_bounds);
-        self.layout_preferences(open && self.page=="settings",widget_bounds);
+        self.layout_preferences(open && self.page=="settings" && !self.editing_home(),widget_bounds);
         let issue=self.read_error.is_some() || unsafe{!GetPropW(self.notice,wide("BuddyIssue").as_ptr()).is_null()};
         // Leave room outside the studio's scroll pane for startup and setup errors.
         let studio_issue=open && self.page=="studio" && issue;
@@ -408,6 +409,7 @@ impl Ui {
                     "markup" if self.markup.is_some()=>focus_order.push(self.markup.as_ref().unwrap().hwnd),
                     page if editor_views::handles(page)=>focus_order.extend(self.editor_tab_stops()),
                     "diagnostics"=>focus_order.push(unsafe{GetDlgItem(self.hwnd.0,diagnostics::PANE as i32)}),
+                    "settings" if self.editing_home()=>focus_order.extend(self.dashboard_tabs()),
                     "settings"=>focus_order.extend(self.preference_tab_stops()),
                     "audio"|"camera"|"studio"|"notifications"=>focus_order.extend(self.device_tab_stops()),
                     page if workspaces_page::handles(page)=>{focus_order.push(unsafe{GetDlgItem(self.hwnd.0,2200)});}
@@ -548,7 +550,7 @@ impl Ui {
         else if self.page=="calendar"{self.paint_calendar(dc,box_at(p(30),top,inner,bottom-top));}
         else if self.page=="notes" { self.paint_notes(dc,r); }
         else if self.markup.is_none() && editor_views::handles(self.page){self.paint_editors(dc,box_at(p(30),top,inner,bottom-top));}
-        else if self.page=="settings" { self.paint_preferences(dc,box_at(p(30),top,inner,bottom-top)); }
+        else if self.page=="settings" && !self.editing_home() { self.paint_preferences(dc,box_at(p(30),top,inner,bottom-top)); }
         else if matches!(self.page,"audio"|"camera"|"studio"|"notifications"){self.paint_device_view(dc,box_at(p(30),top,inner,bottom-top));}
 
     }

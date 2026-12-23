@@ -1,15 +1,19 @@
 //! Home layout preferences and compact views of existing Buddy data.
 use super::*;
 use chrome::{Icon,icon,rect,panel,text,mix};
-use std::cell::RefCell;
+use std::{cell::RefCell,collections::BTreeSet};
+use sha2::{Digest,Sha256};
 use windows_sys::Win32::{Foundation::RECT,UI::Controls::{DRAWITEMSTRUCT,ODS_FOCUS,ODS_SELECTED}};
 
 const CUSTOM:u16=4100;
 const CANCEL:u16=4101;
 const POSITION:u16=4102;
 const PANE:u16=4103;
+const CHOICES:u16=4104;
 const FIRST:u16=4110;
 const END:u16=FIRST+18;
+const ITEM:u16=4200;
+const PICKS:&str="homeItems";
 const LEFT:u32=DT_LEFT|DT_SINGLELINE|DT_VCENTER;
 const CENTER:u32=DT_CENTER|DT_SINGLELINE|DT_VCENTER;
 const KEY:&str="homeLayout";
@@ -33,7 +37,7 @@ impl Section {
 #[derive(Clone,Copy,PartialEq,Debug)]
 enum Notes { Left, Right, Hidden }
 #[derive(Clone,Debug,PartialEq)]
-struct Layout {notes:Notes,sections:Vec<(Section,bool)>}
+struct Layout {notes:Notes,sections:Vec<(Section,bool)>,picks:BTreeSet<String>}
 impl Layout{
     fn parse(value:&str,calendar:bool)->Self{
         let (side,items)=value.split_once('|').unwrap_or(("left",""));
@@ -49,7 +53,7 @@ impl Layout{
                 sections.push((s,matches!(s,Quick|Reminders|Timers) || s==Agenda && calendar));
             }
         }
-        let mut result=Self{notes,sections};
+        let mut result=Self{notes,sections,picks:BTreeSet::new()};
         if result.empty(){result.notes=Notes::Left;}
         result
     }
@@ -61,19 +65,40 @@ impl Layout{
     }
 }
 
+// Keep choices tied to the target, never the current shelf or history index.
+// In particular, copying a pin moves it to the top of the clipboard history.
+fn item_key(source:&str,row:&[String])->String{
+    let mut digest=Sha256::new();
+    digest.update(source);
+    digest.update([0]);
+    digest.update(row[0].as_bytes());
+    if source=="clipboard"{digest.update([0]);digest.update(row[1].as_bytes());}
+    format!("{:x}",digest.finalize())
+}
+
+#[derive(Clone,PartialEq)]
+enum Action { Item(String), Event(usize,bool), Heading }
+#[derive(Clone,PartialEq)]
+struct Entry {section:Section, label:String, hint:String, action:Action}
+#[derive(Default,PartialEq)]
+struct Content { rows:Vec<Entry>, summaries:Vec<String> }
+
 pub(super) struct Dashboard{
     pane:scroll_pane::ScrollPane,
-    header:[Handle;3],
+    header:[Handle;4],
+    picking:std::cell::Cell<bool>,
     buttons:Vec<Handle>,
     draft:RefCell<Option<Layout>>,
     shown:RefCell<Vec<Section>>,
+    content:RefCell<Content>,
+    items:RefCell<Vec<Handle>>,
 }
 impl Dashboard{
     fn new(ui:&Ui)->Self{
         let pane=scroll_pane::ScrollPane::new(ui,PANE);
-        let header=std::array::from_fn(|i|preferences::button(ui.hwnd.0,"",CUSTOM+i as u16,ui.fonts[0]));
+        let header=std::array::from_fn(|i|preferences::button(ui.hwnd.0,"",if i==3{CHOICES}else{CUSTOM+i as u16},ui.fonts[0]));
         let buttons=(FIRST..END).map(|i|preferences::button(pane.hwnd,"",i,ui.fonts[0])).collect();
-        Self{pane,header,buttons,draft:Default::default(),shown:Default::default()}
+        Self{pane,header,buttons,picking:Default::default(),draft:Default::default(),shown:Default::default(),content:Default::default(),items:Default::default()}
     }
 }
 
@@ -82,12 +107,28 @@ fn short(value:&str)->String{
 }
 
 impl Ui{
-    fn saved_home(&self)->Layout{Layout::parse(core::setting(self,KEY,""),self.calendar_enabled())}
+    fn saved_home(&self)->Layout{
+        let mut layout=Layout::parse(core::setting(self,KEY,""),self.calendar_enabled());
+        layout.picks=core::setting(self,PICKS,"").split(',').filter(|s|s.len()==64).map(str::to_owned).collect();
+        layout
+    }
+    #[cfg(test)]
+    pub(crate) fn seed_home_picks(&mut self){
+        let keys=[item_key("quick",&self.records["quick"][0]),item_key("clipboard",&self.records["clipboard"][1])];
+        core::set(self,PICKS,&keys.join(","));
+        self.layout();
+    }
+    pub(super) fn customize_home(&self,picking:bool){
+        let d=self.dashboard.get_or_init(||Dashboard::new(self));
+        d.picking.set(picking);
+        d.draft.replace(Some(self.saved_home()));
+        d.pane.reset();
+        self.layout();
+    }
     pub(super) fn editing_home(&self)->bool{
-        self.dashboard.get().is_some_and(|d|d.draft.borrow().is_some())
+        self.page=="settings" && self.dashboard.get().is_some_and(|d|d.draft.borrow().is_some())
     }
     pub(super) fn home_note_rect(&self,body:RECT)->Option<RECT>{
-        if self.editing_home(){return None}
         let layout=self.saved_home();
         if layout.notes==Notes::Hidden{return None}
         let left=body.left+self.px(30);
@@ -98,68 +139,118 @@ impl Ui{
     }
 
     pub(super) fn layout_dashboard(&self,visible:bool,body:RECT){
+        if self.page!="settings"{
+            if let Some(d)=self.dashboard.get(){if d.draft.take().is_some(){d.pane.reset();}}
+        }
         if !visible{
             if let Some(d)=self.dashboard.get(){
                 show(d.pane.hwnd,false);
                 for h in d.header{show(h,false)}
-                if self.page!="home"{d.draft.take();}
+                if !self.editing_home(){
+                    for &h in d.items.borrow().iter(){show(h,false);caption(h,"");}
+                    d.content.take();
+                }
             }
             return
         }
         let d=self.dashboard.get_or_init(||Dashboard::new(self));
         let p=|n|self.px(n);
         let editing=self.editing_home();
+        let picking=editing && d.picking.get();
         let layout=d.draft.borrow().clone().unwrap_or_else(||self.saved_home());
         let mut bounds=RECT{left:body.left+p(30),right:body.left+p(30)+self.panel_width(body.right-body.left-p(60)),
             top:body.top+p(90),bottom:body.bottom-p(17)};
-        let note=self.home_note_rect(body);
+        let note=if editing{None}else{self.home_note_rect(body)};
         let mut sections=Vec::new();
-        for &(s,on) in &layout.sections{if editing || on{sections.push(s)}}
+        if !picking{for &(s,on) in &layout.sections{if editing || on{sections.push(s)}}}
         let button=|i:usize,x:i32,y:i32,width:i32,name:&str|{
             let h=d.header[i];caption(h,name);pos(h,x,y,width,p(27));show(h,true);
         };
         if editing{
             button(0,bounds.right-p(88),bounds.top,p(88),"Save");
             button(1,bounds.right-p(165),bounds.top,p(70),"Cancel");
-            button(2,bounds.left,bounds.top,p(163),match layout.notes{
-                Notes::Left=>"Notes on left",Notes::Right=>"Notes on right",Notes::Hidden=>"Notes hidden"
-            });
+            button(3,bounds.left,bounds.top,p(122),if picking{"Back to layout"}else{"Choose items"});
+            if picking{show(d.header[2],false)}else{
+                button(2,bounds.left+p(130),bounds.top,p(145),match layout.notes{
+                    Notes::Left=>"Notes on left",Notes::Right=>"Notes on right",Notes::Hidden=>"Notes hidden"
+                });
+            }
             bounds.top+=p(35);
         }else{
-            show(d.header[1],false);show(d.header[2],false);
+            for h in d.header{show(h,false)}
             if let Some(r)=note{
-                button(0,r.right-p(103),r.top+p(10),p(93),"Customize");
                 if layout.notes==Notes::Left{bounds.left=r.right+p(10)}else{bounds.right=r.left-p(10)}
             }else{
-                button(0,bounds.right-p(96),bounds.top,p(96),"Customize");
                 bounds.top+=p(34);
             }
         }
         d.shown.replace(sections.clone());
-        show(d.pane.hwnd,!sections.is_empty());
-        if sections.is_empty(){for &h in &d.buttons{show(h,false);caption(h,"");}return}
+        show(d.pane.hwnd,picking || !sections.is_empty());
+        let content=if editing && !picking{Content::default()}else{self.home_content(&layout,editing)};
         let columns=if (editing||note.is_none()) && bounds.right-bounds.left>=p(450){2}else{1};
-        let step=if editing{47}else if note.is_none(){52}else{65};
-        let height=sections.len().div_ceil(columns) as i32*step-5;
-        let width=d.pane.layout(self,bounds,height);
+        let mut heights=[0,0];
+        let mut boxes=Vec::new();
+        let mut entries=Vec::new();
+        for (i,&s) in sections.iter().enumerate(){
+            let col=i%columns;
+            let has_rows=!editing && content.rows.iter().any(|row|row.section==s);
+            let height=if editing{40}else if has_rows{32}else{52};
+            boxes.push((col,heights[col],height));
+            heights[col]+=height+if has_rows{2}else{6};
+            if has_rows{
+                for entry in content.rows.iter().filter(|r|r.section==s){
+                    let h=if matches!(entry.action,Action::Event(..)){42}else{34};
+                    entries.push((col,heights[col],h));
+                    heights[col]+=h+2;
+                }
+                heights[col]+=5;
+            }
+        }
+        if editing{
+            for entry in &content.rows{
+                let col=if entry.section==Pinned{columns-1}else{0};
+                let h=if entry.action==Action::Heading{29}else{36};
+                entries.push((col,heights[col],h));
+                heights[col]+=h+3;
+            }
+        }
+        let width=d.pane.layout(self,bounds,heights[0].max(heights[1]));
         let span=(width+7)/columns as i32;
         for (i,set) in d.buttons.chunks(3).enumerate(){
             let Some(&section)=sections.get(i) else{for &h in set{show(h,false)}caption(set[0],"");continue};
-            let x=(i%columns)as i32*span;
-            let y=(i/columns)as i32*step;
+            let (col,y,height)=boxes[i];
+            let x=col as i32*span;
             let title=section.info().1;
-            d.pane.place(self,set[0],x,y,span-7-if editing{70}else{0},step-5);
+            d.pane.place(self,set[0],x,y,span-7-if editing{70}else{0},height);
             if editing{
                 caption(set[0],&format!("{title}, {}",if layout.sections[i].1{"on"}else{"off"}));
                 for j in 1..=2{
                     let up=j==1;
                     caption(set[j],&format!("Move {title} {}",if up{"up"}else{"down"}));
-                    d.pane.place(self,set[j],x+span-7-if up{66}else{31},y,31,step-5);
+                    d.pane.place(self,set[j],x+span-7-if up{66}else{31},y,31,height);
                     unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(set[j],if up{i>0}else{i+1<sections.len()} as _);}
                 }
-            }else{show(set[1],false);show(set[2],false);}
+            }else{
+                show(set[1],false);show(set[2],false);
+                caption(set[0],&format!("{title}\n{}",content.summaries[i]));
+            }
         }
-        self.refresh_dashboard();
+        let mut controls=d.items.borrow_mut();
+        while controls.len()<entries.len(){
+            let id=ITEM+controls.len() as u16;
+            controls.push(preferences::button(d.pane.hwnd,"",id,self.fonts[0]));
+        }
+        for (i,&h) in controls.iter().enumerate(){
+            let Some(&(col,y,height))=entries.get(i)else{show(h,false);caption(h,"");continue};
+            let entry=&content.rows[i];
+            let selected=matches!(&entry.action,Action::Item(key) if editing&&layout.picks.contains(key));
+            let suffix=if selected{" · Selected"}else{""};
+            caption(h,&format!("{} {}{suffix}",entry.label,entry.hint));
+            unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(h,(entry.action!=Action::Heading)as _);}
+            d.pane.place(self,h,col as i32*span,y,span-7,height);
+        }
+        d.content.replace(content);
+        unsafe{RedrawWindow(d.pane.hwnd,std::ptr::null(),std::ptr::null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);}
     }
 
     pub(super) fn dashboard_wheel_target(&self,point:windows_sys::Win32::Foundation::POINT)->Option<Handle>{
@@ -170,7 +261,7 @@ impl Ui{
         }
     }
     pub(super) fn dashboard_tabs(&self)->Vec<Handle>{
-        self.dashboard.get().map(|d|vec![d.header[2],d.header[1],d.header[0],d.pane.hwnd]).unwrap_or_default()
+        self.dashboard.get().map(|d|vec![d.header[3],d.header[2],d.header[1],d.header[0],d.pane.hwnd]).unwrap_or_default()
     }
     pub(super) fn home_agenda_enabled(&self)->bool{
         self.page=="home" && self.expanded && self.calendar_enabled() && self.saved_home().sections.contains(&(Agenda,true))
@@ -183,7 +274,7 @@ impl Ui{
                 let Some(value)=r.get(1) else{continue};
                 let name=match section{
                     Pinned if !r.get(3).is_some_and(|s|s=="1")=>continue,
-                    Pinned if r[0]=="image"=>format!("Image · {} × {}",r.get(4).map_or("?",String::as_str),r.get(5).map_or("?",String::as_str)),
+                    Pinned if r[0]=="image"=>format!("Image · {} × {} · {}",r.get(4).map_or("?",String::as_str),r.get(5).map_or("?",String::as_str),notes_view::note_date(&r[2])),
                     Reminders=>{
                         if r.len()<7 || r[5].parse::<u64>().unwrap_or(0)==0{continue}
                         format!("{} · {}",notes_view::note_date(&r[5]),short(value))
@@ -200,28 +291,67 @@ impl Ui{
         }
         items
     }
-    fn home_summary(&self,s:Section)->String{
-        match s{
-            Agenda=>self.today_summary(),
-            Clock=>format!("{}   ·   {}",crate::shell::clock("time-date",""),self.today_week()),
-            Timers=>{
-                let (pom,watch)=core::timers(self);
-                format!("{} {:02}:{:02}   ·   Stopwatch {:02}:{:02}",core::setting(self,"phase","Focus"),pom/60000,pom/1000%60,watch/60000,watch/1000%60)
+    fn home_content(&self,layout:&Layout,editing:bool)->Content{
+        let mut result=Content::default();
+        for &(s,on) in &layout.sections{
+            if !on || editing{continue}
+            let summary=match s{
+                Agenda=>match self.today_events(){
+                    Err(message)=>message.to_owned(),
+                    Ok(events) if events.is_empty()=>"No events today".into(),
+                    Ok(events)=>{
+                        for (i,time,subject,ended) in events{
+                            result.rows.push(Entry{section:s,label:short(&subject),hint:time,action:Action::Event(i,ended)});
+                        }
+                        String::new()
+                    }
+                },
+                Clock=>format!("{}   ·   {}",crate::shell::clock("time-date",""),self.today_week()),
+                Timers=>{
+                    let (pom,watch)=core::timers(self);
+                    format!("{} {:02}:{:02}   ·   Stopwatch {:02}:{:02}",core::setting(self,"phase","Focus"),pom/60000,pom/1000%60,watch/60000,watch/1000%60)
+                }
+                Reminders=>{
+                    let items=self.home_items(s);
+                    if items.is_empty(){"No reminders scheduled".into()}else{
+                        items.into_iter().take(3).map(|(_,_,name)|name).collect::<Vec<_>>().join("   ·   ")
+                    }
+                }
+                Quick|Pinned=>{
+                    let start=result.rows.len();
+                    self.home_choices(s,layout,false,&mut result.rows);
+                    if start==result.rows.len(){"Choose items in Settings".into()}else{String::new()}
+                }
+            };
+            result.summaries.push(summary);
+        }
+        if editing{
+            for s in [Quick,Pinned]{
+                let heading=result.rows.len();
+                result.rows.push(Entry{section:s,label:s.info().1.to_string(),hint:String::new(),action:Action::Heading});
+                self.home_choices(s,layout,true,&mut result.rows);
+                if heading+1==result.rows.len(){
+                    result.rows[heading].label=if s==Quick{"Add items in Quick Access"}else{"Pin items in Clipboard"}.into();
+                }
             }
-            _=>{
-                let items=self.home_items(s);
-                if items.is_empty(){return match s{Quick=>"Add a shortcut",Pinned=>"Pin items in Clipboard",_=>"No reminders scheduled"}.into()}
-                items.into_iter().take(3).map(|(_,_,name)|name).collect::<Vec<_>>().join("   ·   ")
-            }
+        }
+        result
+    }
+    fn home_choices(&self,s:Section,layout:&Layout,all:bool,rows:&mut Vec<Entry>){
+        for (source,index,label) in self.home_items(s){
+            let row=&self.records[source][index];
+            let key=item_key(source,row);
+            if !all && !layout.picks.contains(&key){continue}
+            let kind=if source=="clipboard"{row[0].as_str()}else{row.get(2).map_or("",String::as_str)};
+            let hint=match kind{"app"=>"App","web"|"link"=>"Link","image"=>"Image","text"=>"Text",_=>"File"};
+            rows.push(Entry{section:s,label,hint:hint.into(),action:Action::Item(key)});
         }
     }
     pub(crate) fn refresh_dashboard(&self){
-        if !self.expanded || self.page!="home" || self.locked || self.editing_home(){return}
+        if !self.expanded || self.page!="home" || self.locked || crate::island::frame().animating{return}
         let Some(d)=self.dashboard.get()else{return};
-        for (i,&s) in d.shown.borrow().iter().enumerate(){
-            let h=d.buttons[3*i];
-            let value=format!("{}\n{}",s.info().1,self.home_summary(s));
-            if window_text(h,512)!=value{label(h,&value);unsafe{InvalidateRect(h,std::ptr::null(),0);}}
+        if *d.content.borrow()!=self.home_content(&self.saved_home(),false){
+            self.layout_dashboard(true,self.body());
         }
     }
 
@@ -231,25 +361,53 @@ impl Ui{
         self.navigate("notes");
     }
     pub(crate) fn cancel_home_edit(&self)->bool{
-        if self.page!="home" || !self.editing_home(){return false}
+        if !self.editing_home(){return false}
         let d=self.dashboard.get().unwrap();
         d.draft.take();d.pane.reset();self.status("");self.layout();true
     }
     pub(super) fn home_command(&mut self,id:u16,code:u16)->bool{
-        if self.page!="home" || !(CUSTOM..END).contains(&id){return false}
+        let editing=self.editing_home();
+        if self.page!="home" && !editing{return false}
+        let Some(d)=self.dashboard.get()else{return false};
+        let row=id.checked_sub(ITEM).and_then(|n|d.content.borrow().rows.get(n as usize).cloned());
+        if !(CUSTOM..END).contains(&id) && row.is_none(){return false}
         if code!=BN_CLICKED as u16{return true}
-        let Some(d)=self.dashboard.get()else{return true};
         let mut layout=d.draft.borrow().clone().unwrap_or_else(||self.saved_home());
-        if id==CUSTOM && !self.editing_home(){
-            d.draft.replace(Some(layout));d.pane.reset();self.layout();return true
+        if let Some(entry)=row{
+            match entry.action{
+                Action::Item(key) if editing=>{
+                    if !layout.picks.remove(&key){
+                        layout.picks.insert(key);
+                        if let Some((_,on))=layout.sections.iter_mut().find(|(s,_)|*s==entry.section){*on=true;}
+                    }
+                    d.draft.replace(Some(layout));
+                    self.layout();
+                }
+                Action::Item(key) if layout.picks.contains(&key)=>{
+                    let target=self.home_items(entry.section).into_iter()
+                        .find(|(source,i,_)|item_key(source,&self.records[*source][*i])==key);
+                    if let Some((source,i,_))=target{
+                        let action=if entry.section==Pinned{"copy"}else{"open"};
+                        match workspace::card_action(self,source,Some(i),action){
+                            Ok(message)=>self.status(if action=="copy"{"Copied to clipboard."}else{&message}),
+                            Err(reason)=>self.error(&reason),
+                        }
+                    }else{self.refresh_dashboard();}
+                }
+                Action::Event(i,_) if !editing=>self.open_home_event(i),
+                _=>{}
+            }
+            return true
         }
         if self.editing_home(){
             match id{
                 CANCEL=>{self.cancel_home_edit();return true}
+                CHOICES=>{d.picking.set(!d.picking.get());d.pane.reset();}
                 CUSTOM=>{
                     if layout.empty(){self.error("Show Notes or at least one Home section.");return true}
                     let old=self.records.get("settings").cloned();
                     core::set(self,KEY,&layout.encode());
+                    core::set(self,PICKS,&layout.picks.into_iter().collect::<Vec<_>>().join(","));
                     if let Err(e)=self.save(){
                         if let Some(rows)=old{self.records.insert("settings".into(),rows);}else{self.records.remove("settings");}
                         self.error(&e);return true
@@ -280,22 +438,24 @@ impl Ui{
             Agenda=>self.open_today(),
             Clock=>if self.calendar_enabled(){self.open_today()}else{self.navigate("settings")},
             Timers=>self.navigate("widgets"),
-            _=>{
+            Quick|Pinned=>{
+                if d.content.borrow().rows.iter().any(|row|row.section==s){
+                    self.navigate(if s==Quick{"quick"}else{"clipboard"});
+                }else{
+                    self.navigate("settings");
+                    self.customize_home(true);
+                }
+            }
+            Reminders=>{
                 let items=self.home_items(s);
+                if items.is_empty(){self.navigate("notes");return true}
                 let mut choices=items.iter().map(|(_,_,name)|name.clone()).collect::<Vec<_>>();
-                let (destination,all)=match s{Quick=>("quick","Open Quick Access"),Pinned=>("clipboard","Open Clipboard"),_=>("notes","Open Notes")};
-                if choices.is_empty(){self.navigate(destination);return true}
-                choices.push(all.into());
-                let Some(i)=self.choose(d.buttons[n],&choices)else{return true};
-                if let Some((key,index,_))=items.get(i){
-                    if s==Reminders{
+                choices.push("Open Notes".into());
+                if let Some(i)=self.choose(d.buttons[n],&choices){
+                    if let Some((key,index,_))=items.get(i){
                         self.open_home_note(self.records[*key][*index][0].clone());
-                    }else{
-                        match workspace::card_action(self,key,Some(*index),if s==Pinned{"copy"}else{"open"}){
-                            Ok(message)=>self.status(&message),Err(e)=>self.error(&e)
-                        }
-                    }
-                }else{self.navigate(destination)}
+                    }else{self.navigate("notes")}
+                }
             }
         }
         true
@@ -303,8 +463,9 @@ impl Ui{
 
     pub(super) fn draw_dashboard(&self,di:&DRAWITEMSTRUCT)->bool{
         let id=di.CtlID as u16;
-        if !(CUSTOM..END).contains(&id){return false}
         let Some(d)=self.dashboard.get()else{return false};
+        let row=id.checked_sub(ITEM).and_then(|n|d.content.borrow().rows.get(n as usize).cloned());
+        if !(CUSTOM..END).contains(&id) && row.is_none(){return false}
         let p=|n|self.px(n);
         let dc=di.hDC;
         let r=di.rcItem;
@@ -319,13 +480,41 @@ impl Ui{
         let h=r.bottom-r.top;
         let cy=(h-p(16))/2;
         let name=window_text(di.hwndItem,512);
+        if let Some(row)=row{
+            chrome::fill(dc,r,bg);
+            if row.action==Action::Heading{
+                line(RECT{left:p(4),..r},&row.label,1,accent,LEFT);
+                return true
+            }
+            let picked=matches!(&row.action,Action::Item(key) if editing&&d.draft.borrow().as_ref().is_some_and(|l|l.picks.contains(key)));
+            let tint=if picked{mix(face,accent,20)}else{face};
+            panel(dc,r,p(7),tint,if picked{mix(edge,accent,85)}else{edge});
+            if let Action::Event(_,past)=row.action{
+                let color=if past{muted}else{ink};
+                let rail=if past{muted}else{accent};
+                chrome::fill(dc,rect(p(9),p(8),p(3),h-p(16)),rail);
+                line(RECT{left:p(19),right:r.right-p(7),top:p(2),bottom:h/2,..r},&row.label,1,color,LEFT|DT_END_ELLIPSIS);
+                line(RECT{left:p(19),top:h/2,bottom:h-p(2),..r},&row.hint,0,if past{muted}else{accent},LEFT);
+            }else{
+                let symbol=match row.hint.as_str(){"Link"=>Icon::External,"App"=>Icon::Quick,"File"=>Icon::Folder,"Image"=>Icon::Camera,_=>Icon::Clipboard};
+                if editing{icon(dc,p(10),cy,p(16),symbol,muted,tint);}
+                line(RECT{left:p(if editing{33}else{12}),right:r.right-p(34),..r},&row.label,0,ink,LEFT|DT_END_ELLIPSIS);
+                let x=r.right-p(25);
+                if editing{
+                    panel(dc,rect(x,cy,p(16),p(16)),p(4),if picked{accent}else{bg},if picked{accent}else{muted});
+                    if picked{icon(dc,x+p(1),cy+p(1),p(14),Icon::Check,bg,accent);}
+                }else{
+                    icon(dc,x,cy,p(16),if row.section==Pinned{Icon::Clipboard}else{Icon::External},accent,tint);
+                }
+            }
+            return true
+        }
         if id<FIRST{
-            let base=if id==CUSTOM&&!editing && self.home_note_rect(self.body()).is_some(){field}else{bg};
-            chrome::fill(dc,r,base);
-            let face=if id==CUSTOM{mix(base,accent,if hot{55}else{28})}else{face};
-            panel(dc,r,p(7),face,if id==CUSTOM{mix(edge,accent,92)}else{edge});
-            if id==CUSTOM{
-                icon(dc,p(8),cy,p(16),if editing{Icon::Save}else{Icon::Sliders},accent,face);
+            chrome::fill(dc,r,bg);
+            let face=if matches!(id,CUSTOM|CHOICES){mix(bg,accent,if hot{55}else{28})}else{face};
+            panel(dc,r,p(7),face,if matches!(id,CUSTOM|CHOICES){mix(edge,accent,92)}else{edge});
+            if matches!(id,CUSTOM|CHOICES){
+                icon(dc,p(8),cy,p(16),if id==CUSTOM{Icon::Save}else{Icon::Sliders},accent,face);
                 line(RECT{left:p(21),..r},&name,1,accent,CENTER);
             }else{
                 line(r,&name,1,ink,CENTER);
@@ -348,6 +537,10 @@ impl Ui{
             icon(dc,p(11),cy,p(16),glyph,if on{accent}else{muted},tint);
             line(RECT{left:p(34),right:r.right-p(48),..r},title,1,ink,LEFT);
             line(RECT{left:r.right-p(42),..r},if on{"On"}else{"Off"},1,if on{accent}else{muted},CENTER);
+        }else if name.ends_with('\n'){
+            icon(dc,p(6),cy,p(16),glyph,accent,bg);
+            line(RECT{left:p(29),..r},title,1,ink,LEFT);
+            icon(dc,r.right-p(22),cy,p(16),Icon::External,if hot||focus{accent}else{muted},bg);
         }else{
             panel(dc,r,p(10),face,edge);
             let badge=mix(face,accent,23);
@@ -356,7 +549,7 @@ impl Ui{
             let region=RECT{left:p(49),right:r.right-p(28),..r};
             line(RECT{top:h/2-p(19),bottom:h/2,..region},title,1,ink,LEFT);
             line(RECT{top:h/2,bottom:h/2+p(19),..region},name.split_once('\n').map_or("",|v|v.1),0,muted,LEFT);
-            icon(dc,r.right-p(22),cy,p(16),if matches!(s,Pinned|Quick|Reminders){Icon::Down}else{Icon::External},muted,face);
+            icon(dc,r.right-p(22),cy,p(16),if s==Reminders{Icon::Down}else{Icon::External},muted,face);
         }
         true
     }
