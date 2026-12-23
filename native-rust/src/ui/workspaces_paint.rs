@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Clone,Copy,PartialEq)]
 #[repr(usize)]
-pub(super) enum Symbol{Clipboard,Type,Link,Image,Trash,Folder,FolderOpen,Download,File,FileText,App,Globe,More,Pin,Pencil,Save,Copy,Close,Search,Plus,ChevronDown=22,ClipboardCopy,Pointer,Arrow,Square,Circle,Highlight,Redact,Number,Crop,Undo,Redo,History,ZoomOut,ZoomIn,Minus,Eye}
+pub(super) enum Symbol{Clipboard,Type,Link,Image,Trash,Folder,FolderOpen,Download,File,FileText,App,Globe,More,Pin,Pencil,Save,Copy,Close,Search,Plus,ClipboardCopy=23,Pointer,Arrow,Square,Circle,Highlight,Redact,Number,Crop,Undo,Redo,History,ZoomOut,ZoomIn,Minus,Eye}
 pub(super) fn symbol(dc:HDC,x:i32,y:i32,side:i32,sym:Symbol,ink:u32,base:u32){
     use std::sync::OnceLock;
     static ART:OnceLock<image::GrayImage>=OnceLock::new();
@@ -44,18 +44,57 @@ impl State{
                 self.line(dc,rect(x,cy+self.px(2),area.right-x,self.px(17)),detail,0,muted,LEFT);}
             return
         }
+        if self.form.get()&&shelf(page){
+            let w=self.dp(area.right);
+            let width=self.form_width(w);
+            let path=self.typed_path.get();
+            let app=self.app.get();
+            let editing=self.quick.editing.get().is_some();
+            let icon=if path{Symbol::FolderOpen}else if app{Symbol::App}else{Symbol::Globe};
+            let title=match (path,app,editing){
+                (true,_,_)=>"Link a file or folder",
+                (_,true,true)=>"Edit app",
+                (_,true,false)=>"Add app",
+                (_,false,true)=>"Edit link",
+                (_,false,false)=>"Add link",
+            };
+            self.ico(dc,5,5,18,icon,accent,bg);
+            self.line(dc,self.area(31,0,width-28,27),title,3,ink,LEFT);
+            let address=if path{"File or folder path"}else if app{"Application (.exe)"}else{"Web address"};
+            for (id,y,caption,span) in [(TARGET,47,address,width-if path{0}else{96}),(NAME,100,"Display name (optional)",width)]{
+                if path&&id==NAME{continue}
+                self.line(dc,self.area(5,y-19,width,17),caption,1,ink,LEFT);
+                let border=if unsafe{GetFocus()}==self.hwnd(id){accent}else{edge};
+                panel(dc,self.area(4,y,span,31),self.px(7),field,border);
+            }
+            if width<w-8{
+                let x=width+22;
+                let span=w-x-5;
+                let target=window_text(self.hwnd(TARGET),32768);
+                let target=if app{target.trim().trim_matches('"').to_owned()}else{workspace::quick::website(target.trim()).unwrap_or(target)};
+                let name=window_text(self.hwnd(NAME),128);
+                let suggested=workspace::quick::suggestion(app,&target);
+                let name=if !name.trim().is_empty(){name.trim()}else if !suggested.is_empty(){suggested}else if app{"App name"}else{"Website name"};
+                let meta=if !target.is_empty(){target.as_str()}else if app{"Choose an application"}else{"Enter a web address"};
+                self.line(dc,self.area(x,28,span,17),"Preview",1,ink,LEFT);
+                panel(dc,self.area(x,47,span,84),self.px(10),field,edge);
+                self.ico(dc,x+12,76,25,icon,accent,field);
+                self.line(dc,self.area(x+47,59,span-58,15),if app{"APPLICATION"}else{"WEBSITE"},2,muted,LEFT);
+                self.line(dc,self.area(x+47,76,span-58,22),name,1,ink,LEFT);
+                self.line(dc,self.area(x+47,99,span-58,16),meta,2,muted,LEFT);
+            }
+            let error=self.quick.problem.borrow();
+            let y=(self.dp(area.bottom)-36).clamp(135,159);
+            let hint=if path{"Use the full path to an existing file or folder."}else if app{"Browse, drop an .exe here, or paste its path."}else{"Buddy adds https:// if you leave it out."};
+            let danger=if bg&255>150{0x2d23b4}else{0x8b8bff};
+            self.line(dc,self.area(5,y,w-215,30),if error.is_empty(){hint}else{&error},0,if error.is_empty(){muted}else{danger},LEFT);
+            return
+        }
         let sr=self.search_rect.get();
         if sr.right>0{
             let r=self.area(sr.left,sr.top,sr.right-sr.left,sr.bottom-sr.top);
             panel(dc,r,self.px(16),field,if unsafe{GetFocus()}==self.hwnd(QUERY){accent}else{edge});
             self.ico(dc,sr.left+9,sr.top+7,14,Symbol::Search,muted,field);
-        }
-        if self.form.get()&&shelf(page){
-            let y=self.grid_top.get()-49;fill(dc,self.area(0,y,self.dp(area.right),1),edge);
-            for (id,name) in [(NAME,"Label"),(TARGET,if self.typed_path.get(){"Path"}else{"Target"}),(KIND,"Type")]{
-                let h=self.hwnd(id);if !on(h){continue}
-                let mut b=RECT::default();unsafe{GetWindowRect(h,&mut b);let mut p=POINT{x:b.left,y:b.top};ScreenToClient(self.view.get(),&mut p);self.line(dc,rect(p.x,p.y-self.px(16),b.right-b.left,self.px(15)),name,2,muted,LEFT);}
-            }
         }
         if page=="downloads"{let (active,recent)=self.download_counts.get();self.line(dc,self.area(0,0,200,30),&format!("{active} active · {recent} recent"),2,muted,LEFT);}
     }
@@ -67,8 +106,10 @@ impl State{
         if let Some((card,part))=self.card(id){
             let w=self.dp(r.right-r.left);let h=self.dp(r.bottom-r.top);
             if part==0{
-                let face=if hovered&&!disabled{mix(field,ink,14)}else{field};fill(dc,r,bg);
-                let border=if focus||(card.section=="clipboard"&&self.highlight.get()==Some(card.index)){accent}else if card.pinned{mix(bg,accent,114)}else{edge};
+                let index=self.first.get()+(id-FIRST_CARD)as usize/STRIDE;
+                let drop=shelf(card.section)&&self.quick.destination.get()==Some(index);
+                let face=if drop{mix(field,accent,48)}else if hovered&&!disabled{mix(field,ink,14)}else{field};fill(dc,r,bg);
+                let border=if focus||drop||(shelf(card.section)&&self.highlight.get()==Some(index))||(card.section=="clipboard"&&self.highlight.get()==Some(card.index)){accent}else if card.pinned{mix(bg,accent,114)}else{edge};
                 let radius=match card.section{"clipboard"=>14,"downloads"=>8,_=>10};
                 panel(dc,r,self.px(radius),face,border);
                 // SelectClipRgn works in device coordinates, whereas WM_PRINT maps
@@ -144,13 +185,27 @@ impl State{
                 rad=16;glyph=Some(Symbol::More);String::new()
             }
             CLEAR=>{face=bg;glyph=Some(Symbol::Trash);font=0;if self.dp(r.right-r.left)<50{String::new()}else{if page=="clipboard"{"Clear unpinned"}else{"Clear history"}.into()}}
-            TOGGLE|CHOOSE|ADD|FILES=>{face=accent;color=if bg&255>150{0xffffff}else{0x171307};border=face;font=1;
-                match id{TOGGLE=>if self.form.get(){"Done"}else{"Add app / link"}.into(),CHOOSE=>{glyph=Some(Symbol::FolderOpen);if self.dp(r.right-r.left)>45{"Choose app".into()}else{String::new()}},FILES=>{glyph=Some(Symbol::Plus);if self.dp(r.right-r.left)>45{"Add files".into()}else{String::new()}},_=>{glyph=Some(Symbol::Plus);"Add".into()}}
+            TOGGLE|KIND|CHOOSE|ADD|FILES|FOLDER|CANCEL=>{
+                font=1;
+                if id==ADD{face=accent;color=if bg&255>150{0xffffff}else{0x171307};border=face;}
+                else if id==CANCEL{color=ink;}
+                else{face=mix(bg,accent,23);color=accent;border=mix(bg,accent,105);}
+                glyph=match id{
+                    CHOOSE=>Some(if self.app.get(){Symbol::FolderOpen}else{Symbol::Clipboard}),
+                    CANCEL=>None,ADD if self.quick.editing.get().is_some()=>Some(Symbol::Save),
+                    FILES if self.dp(r.right)<45=>Some(Symbol::File),
+                    FOLDER if self.dp(r.right)<45=>Some(Symbol::Folder),
+                    _=>Some(Symbol::Plus),
+                };
+                match id{
+                    TOGGLE=>"App".into(),KIND=>"Link".into(),
+                    FILES|FOLDER if self.dp(r.right)<45=>String::new(),
+                    FILES=>"Files".into(),FOLDER=>"Folder".into(),
+                    _=>window_text(di.hwndItem,32),
+                }
             }
-            FOLDER=>{face=mix(bg,accent,23);color=accent;border=mix(bg,accent,105);glyph=Some(Symbol::Folder);if self.dp(r.right-r.left)>45{"Add folder".into()}else{String::new()}}
             DOWNLOADS=>{face=bg;glyph=Some(Symbol::Download);String::new()}
             CLEAR_QUERY=>{border=field;glyph=Some(Symbol::Close);String::new()}
-            KIND=>{glyph=Some(Symbol::ChevronDown);if self.app.get(){"App"}else{"Website"}.into()}
             _=>String::new(),
         };
         if disabled{face=mix(bg,face,115);color=mix(bg,color,115);border=mix(bg,border,115);}else if hovered{face=mix(face,color,18);}

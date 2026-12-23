@@ -10,6 +10,7 @@ use windows_sys::Win32::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass}},
 };
 #[path = "workspaces_paint.rs"] mod paint;
+#[path = "workspaces_quick.rs"] mod quick;
 use paint::Symbol;
 use chrome::Picture;
 
@@ -31,6 +32,10 @@ const ADD:u16=2218;
 const EXTRA_FILTERS:u16=2219;
 const RETURN:u16=2220;
 const CLEAR_QUERY:u16=2221;
+const CANCEL:u16=2222;
+const PREVIOUS:u16=0x7701;
+const NEXT:u16=0x7702;
+const DROP_CARD:u16=0x7703;
 const FIRST_CARD:u16=2240;
 const STRIDE:usize=5;
 const MAX_SLOTS:usize=100;
@@ -110,7 +115,7 @@ impl Card{
                 if kind=="Text"{result.push(("menu",Symbol::More,"More actions"));}
                 result
             }
-            ("quick",_)=>vec![("remove",Symbol::Trash,"Remove pin")],
+            ("quick",_)=>vec![("menu",Symbol::More,"Shortcut actions")],
             ("files",_)=>vec![("menu",Symbol::More,"File actions")],
             _=>vec![("reveal",Symbol::FolderOpen,"Show in folder"),("remove",Symbol::Close,"Remove from history")],
         }
@@ -118,6 +123,7 @@ impl Card{
 }
 
 struct State{
+    quick:quick::Shelf,
     clipboard_revision:Cell<u64>,
     view:Cell<HWND>,grid:Cell<HWND>,page:Cell<&'static str>,scale:Cell<f32>,colors:Cell<chrome::Colors>,fonts:Cell<[HFONT;4]>,
     filter:Cell<usize>,query:RefCell<String>,form:Cell<bool>,typed_path:Cell<bool>,app:Cell<bool>,counts:Cell<[usize;6]>,
@@ -162,6 +168,7 @@ impl State{
                 cards.push(card);
             }
         }
+        if shelf(page){cards.sort_by_key(|c|workspace::quick::rank(&ui.records,(c.section,c.index)));}
         let can_clear=if page=="clipboard"{can_clear}else{counts[0]>0};
         if page=="clipboard"{counts[0]=ui.records.get("clipboard").map_or(0,Vec::len);}
         let downloads=(active,counts[0].saturating_sub(active));
@@ -172,12 +179,17 @@ impl State{
         if *self.cards.borrow()==cards{
             return previous_clear!=can_clear || previous_downloads!=downloads || previous_counts!=counts;
         }
+        if shelf(page){
+            self.highlight.set(None);
+            unsafe{SendMessageW(self.grid.get(),WM_CANCELMODE,0,0);}
+        }
         self.cards.replace(cards);
         self.bindings_dirty.set(true);
         true
     }
     fn layout(&self){
         let r=client(self.view.get());let w=self.dp(r.right);let page=self.page.get();let q=!self.query.borrow().is_empty();
+        if shelf(page)&&self.form.get(){self.layout_form(w,self.dp(r.bottom));return}
         let mut keep=Vec::new();
         let mut place=|id,x,y,width,height|{self.place(id,x,y,width,height);keep.push(id);};
         let search;
@@ -185,8 +197,7 @@ impl State{
         let labels:&[&str]=if page=="clipboard"{&CLIP_FILTERS}else{&SHELF_FILTERS};
         for (i,name) in labels.iter().enumerate(){changed_text(self.hwnd(FILTER+i as u16),name)}
         changed_text(self.hwnd(CLEAR),if page=="clipboard"{"Clear unpinned"}else{"Clear history"});
-        if shelf(page){changed_text(self.hwnd(TOGGLE),if self.form.get(){"Done"}else{"Add app / link"});}
-        let mut top;
+        let top;
         if page=="clipboard"{
             let widths=[47,54,58,66,68];
             let group=widths.iter().sum::<i32>()+3*(widths.len() as i32-1);
@@ -202,9 +213,10 @@ impl State{
             }
             top=y+32;
         }else if shelf(page){
-            let small=w+60<=700;let tiny=w<550;let files=if tiny{30}else{80};let folder=if tiny{30}else{90};
-            let buttons=84+5+37+5+files+5+folder;let start=w-buttons;
-            let sw=if small{(start-8).max(44)}else{((w-520).clamp(75,150)).min((start-105).max(44))};
+            let small=w<700;let tiny=w<480;
+            let button_widths=if tiny{[52,52,30,30,30]}else{[60,60,62,72,32]};
+            let start=w-button_widths.iter().sum::<i32>()-20;
+            let sw=if small{(start-8).max(44)}else{(start-360).clamp(95,210)};
             search=rect(0,2,sw,28);let mut x=if small{0}else{sw+8};let limit=if small{w}else{start-7};let y=if small{34}else{2};
             let widths=[43,62,51,62,53,53];
             for (i,width) in widths.iter().enumerate(){
@@ -213,18 +225,11 @@ impl State{
                 }
                 place(FILTER+i as u16,x,y,*width,27);x+=width+4;
             }
-            place(TOGGLE,start,2,84,28);place(DOWNLOADS,start+89,2,37,28);place(FILES,start+131,2,files,28);place(FOLDER,w-folder,2,folder,28);
-            top=if small{66}else{38};
-            if self.form.get(){
-                let y=top+16;
-                if self.typed_path.get(){place(TARGET,0,y,w-68,25);place(ADD,w-62,y,62,25)}
-                else{
-                    let choose=if w<490{29}else{83};let name=((w-choose-188)/3).clamp(55,118);let target=(w-choose-name-144).max(38);
-                    place(CHOOSE,0,y,choose,25);place(NAME,choose+7,y,name,25);place(TARGET,choose+name+14,y,target,25);
-                    place(KIND,w-121,y,60,25);place(ADD,w-54,y,54,25);
-                }
-                top+=49;
+            let mut x=start;
+            for (id,width) in [TOGGLE,KIND,FILES,FOLDER,DOWNLOADS].into_iter().zip(button_widths){
+                place(id,x,2,width,28);x+=width+5;
             }
+            top=if small{66}else{38};
         }else{
             search=RECT::default();place(CLEAR,w-91,1,91,27);self.set_enabled(CLEAR,self.can_clear.get());top=32;
         }
@@ -233,7 +238,7 @@ impl State{
             place(QUERY,search.left+28,search.top+4,(search.right-search.left-36-if q{16}else{0}).max(12),20);
             if q{place(CLEAR_QUERY,search.right-22,search.top+5,16,18)}
         }
-        for id in QUERY..=CLEAR_QUERY{let hwnd=self.hwnd(id);if !hwnd.is_null()&&!keep.contains(&id)&&on(hwnd){show(hwnd,false)}}
+        for id in QUERY..=CANCEL{let hwnd=self.hwnd(id);if !hwnd.is_null()&&!keep.contains(&id)&&on(hwnd){show(hwnd,false)}}
         self.grid_top.set(top);
         self.place(GRID,0,top,w,(self.dp(r.bottom)-top).max(1));
         self.place_grid();
@@ -378,7 +383,7 @@ impl State{
 pub(super) struct WorkspacesPage{state:Box<State>}
 impl WorkspacesPage{
     fn new(ui:&Ui)->Self{
-        let state=Box::new(State{clipboard_revision:Cell::new(0),view:Cell::new(null_mut()),grid:Cell::new(null_mut()),page:Cell::new(""),scale:Cell::new(ui.scale()),
+        let state=Box::new(State{quick:Default::default(),clipboard_revision:Cell::new(0),view:Cell::new(null_mut()),grid:Cell::new(null_mut()),page:Cell::new(""),scale:Cell::new(ui.scale()),
             colors:Cell::new(ui.appearance),fonts:Cell::new([ui.fonts[0],ui.fonts[1],ui.fonts[3],ui.fonts[4]]),
             filter:Default::default(),query:Default::default(),form:Default::default(),typed_path:Default::default(),app:Cell::new(true),
             counts:Default::default(),cards:Default::default(),slots:Default::default(),first:Default::default(),scroll:Default::default(),dirty:Cell::new(true),
@@ -390,13 +395,13 @@ impl WorkspacesPage{
         let ptr=state.as_ref()as *const State as usize;
         unsafe{SetWindowSubclass(view,Some(view_proc),1,ptr);}
         let specs=[(QUERY,"Search"),(FILTER,"All"),(FILTER+1,"Text"),(FILTER+2,"Links"),(FILTER+3,"Images"),(FILTER+4,"Apps"),(FILTER+5,"Links"),
-            (EXTRA_FILTERS,"More filters"),(CLEAR,"Clear history"),(TOGGLE,"Add app / link"),(DOWNLOADS,"Downloads"),(FILES,"Add files"),(FOLDER,"Add folder"),
-            (CHOOSE,"Choose app"),(NAME,""),(TARGET,""),(KIND,"Choose type"),(ADD,"Add"),(CLEAR_QUERY,"Clear search")];
+            (EXTRA_FILTERS,"More filters"),(CLEAR,"Clear history"),(TOGGLE,"Add app"),(KIND,"Add link"),(FILES,"Add files"),(FOLDER,"Add folder"),(DOWNLOADS,"Downloads"),
+            (TARGET,""),(CHOOSE,"Browse"),(NAME,""),(CANCEL,"Cancel"),(ADD,"Pin shortcut"),(CLEAR_QUERY,"Clear search")];
         for (id,name) in specs{
             if ui.page=="clipboard" && id>=FILTER+CLIP_FILTERS.len() as u16 && id!=CLEAR && id!=CLEAR_QUERY{continue}
             let h=state.create(view,id,name,matches!(id,QUERY|NAME|TARGET));show(h,false);
         }
-        if ui.page!="clipboard"{state.set_cue(NAME,"Project wiki");state.set_cue(TARGET,r"C:\Path\App.exe");}
+        if ui.page!="clipboard"{unsafe{SendMessageW(state.hwnd(NAME),EM_SETLIMITTEXT,120,0);}}
         let grid=add(view,"STATIC","Items",GRID,WS_VSCROLL|WS_CLIPCHILDREN,WS_EX_CONTROLPARENT,ui.fonts[0]);
         state.grid.set(grid);unsafe{SetWindowSubclass(grid,Some(view_proc),1,ptr);}
         Self{state}
@@ -498,6 +503,15 @@ impl Ui{
         let Some(w)=self.active_card_view()else{return true};let s=&w.state;
         if !handles(self.page)||s.page.get()!=self.page||!on(s.view.get())||s.suppress.get(){return true}
         if id==RETURN{if s.pending.get(){s.initialize_pictures(self);}return true}
+        if shelf(self.page) && s.form.get(){return self.handle_form(id,code)}
+        if shelf(self.page) && matches!(code,PREVIOUS|NEXT|DROP_CARD){
+            let from=s.first.get()+(id.saturating_sub(FIRST_CARD) as usize)/STRIDE;
+            let to=match code{PREVIOUS=>from.saturating_sub(1),NEXT=>from+1,_=>0};
+            if code==DROP_CARD{
+                if let Some((from,to))=s.quick.drop.take(){self.move_card(from,to);}
+            }else{self.move_card(from,to);}
+            return true
+        }
         if id==QUERY&&code==EN_CHANGE as u16{
             s.query.replace(window_text(s.hwnd(QUERY),32768));s.reset_scroll();s.reload(self);s.layout();return true
         }
@@ -516,19 +530,37 @@ impl Ui{
                 if card.section=="clipboard"&&card.kind!="Link"{"copy"}else{"open"}
             }else if let Some((action,_,_))=actions.get(part-1){action}else{return true};
             let action=if action=="menu"{
-                let options:Vec<(&str,&str)>=match card.section{
+                let mut options:Vec<(&str,&str)>=match card.section{
                     "files"=>vec![("open","Open"),("copyitem","Copy item"),("copypath","Copy path"),("reveal","Show in folder"),("preview","Preview"),if card.stored&&!card.available{("remove","Remove missing entry")}else if card.stored{("trash","Delete saved copy")}else{("remove","Remove from shelf")}],
-                    "quick"=>vec![("open","Open pin"),("remove","Remove pin")],
+                    "quick"=>vec![("open","Open"),("edit","Edit shortcut…"),("remove","Remove pin")],
                     "downloads"=>vec![("open","Open download"),("reveal","Show in folder"),("copypath","Copy path"),("preview","Preview"),("remove","Remove from history")],
                     _=>{let mut v=vec![("copy","Copy"),("widget","Show on widget"),("unwidget","Hide widget"),("pin","Pin / unpin")];
                         if card.kind=="Image"{v.extend([("markup","View and edit image"),("ocr","Recognize text"),("save","Export PNG")]);}
                         else if card.kind=="Link"{v.push(("open","Open link"))}else{v.push(("rewrite","Rewrite text"))}
                         if !card.pinned{v.push(("remove","Remove item"))}v},
                 };
+                if shelf(page){
+                    let idx=s.first.get()+(id-FIRST_CARD)as usize/STRIDE;
+                    let last=s.cards.borrow().len()-1;
+                    let remove=options.pop().unwrap();
+                    if idx>0{options.push(("earlier","Move earlier\tCtrl+Left"));}
+                    if idx<last{options.push(("later","Move later\tCtrl+Right"));}
+                    if idx>1{options.push(("first","Move to start"));}
+                    if idx+1<last{options.push(("last","Move to end"));}
+                    options.push(remove);
+                }
                 let labels=options.iter().map(|p|p.1.to_string()).collect::<Vec<_>>();
                 let Some(i)=self.choose(s.hwnd(id),&labels)else{return true};options[i].0
             }else{action};
-            self.dispatch_card(card.section,Some(card.index),action);return true
+            if action=="edit" {s.start_form(card.kind=="Application",false,Some(&card));return true}
+            let index=s.first.get()+(id-FIRST_CARD)as usize/STRIDE;
+            let target=match action{
+                "earlier"=>Some(index.saturating_sub(1)), "later"=>Some(index+1),
+                "first"=>Some(0), "last"=>Some(s.cards.borrow().len().saturating_sub(1)), _=>None,
+            };
+            if let Some(to)=target{self.move_card(index,to);}
+            else{self.dispatch_card(card.section,Some(card.index),action);}
+            return true
         }
         if code==CONTEXT{
             let options:&[(&str,&str)]=match page{
@@ -540,7 +572,7 @@ impl Ui{
             let anchor=if matches!(id,VIEW|GRID){s.grid.get()}else{s.hwnd(id)};
             if let Some(i)=self.choose(anchor,&labels){let key=options[i].0;
                 match key{"markup"|"ocr"|"rewrite"|"quick"|"downloads"=>self.switch_page(key),
-                    "addpath"=>{s.typed_path.set(true);s.form.set(true);s.set_cue(TARGET,r"C:\Path\File");label(s.hwnd(TARGET),"");s.layout();crate::shell::focus(s.hwnd(TARGET));},
+                    "addpath"=>s.start_form(false,true,None),
                     _=>{self.dispatch_card(if shelf(page){"files"}else{page},None,key);}
                 }
             }
@@ -553,20 +585,12 @@ impl Ui{
                 if let Some(i)=picked{s.filter.set(start+i);s.reset_scroll();s.reload(self);s.layout();}}
             CLEAR_QUERY=>{label(s.hwnd(QUERY),"");s.query.borrow_mut().clear();s.reset_scroll();s.reload(self);s.layout();crate::shell::focus(s.hwnd(QUERY));}
             CLEAR=>{self.dispatch_card(page,None,"clear");}
-            TOGGLE=>{s.form.set(!s.form.get());s.typed_path.set(false);s.set_cue(TARGET,if s.app.get(){r"C:\Path\App.exe"}else{"https://example.com"});s.layout();if s.form.get(){crate::shell::focus(s.hwnd(NAME))}}
-            KIND=>{let labels=vec!["App".into(),"Website".into()];if let Some(i)=self.choose(s.hwnd(id),&labels){s.app.set(i==0);s.set_cue(TARGET,if i==0{r"C:\Path\App.exe"}else{"https://example.com"});s.layout();}}
+            TOGGLE|KIND=>s.start_form(id==TOGGLE,false,None),
             DOWNLOADS=>self.switch_page("downloads"),
-            FILES|FOLDER|CHOOSE|ADD=>{
-                let typed=s.typed_path.get();let app=s.app.get();let title=window_text(s.hwnd(NAME),120);let target=window_text(s.hwnd(TARGET),32768);
-                let (section,key)=match id{FILES=>("files","pick"),FOLDER=>("files","folder"),CHOOSE=>("quick","app"),_ if typed=>("files","addpath"),_ if app=>("quick","addapp"),_=>("quick","addweb")};
-                if id==ADD{
-                    if !typed&&title.trim().is_empty(){self.error("Enter a label for the pin.");return true}
-                    self.set_input(&target);self.set_detail(&title);
-                }
-                if self.dispatch_card(section,None,key){
-                    let s=&self.active_card_view().unwrap().state;s.suppress.set(true);label(s.hwnd(QUERY),"");s.suppress.set(false);s.query.borrow_mut().clear();s.filter.set(0);s.reset_scroll();
-                    if matches!(id,CHOOSE|ADD){s.form.set(false);label(s.hwnd(NAME),"");label(s.hwnd(TARGET),"");s.app.set(true);}
-                    s.reload(self);s.layout();
+            FILES|FOLDER=>{
+                let n=self.records.get("files").map_or(0,Vec::len);
+                if self.dispatch_card("files",None,if id==FILES{"pick"}else{"folder"}) && self.records.get("files").map_or(0,Vec::len)>n{
+                    self.show_shelf_card(("files",0));
                 }
             }
             _=>{}
@@ -577,6 +601,7 @@ impl Ui{
 
 unsafe extern "system" fn child_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize,sub:usize,data:usize)->isize{
     let state=&*(data as *const State);let id=GetDlgCtrlID(hwnd)as u16;
+    if shelf(state.page.get()) && id>=FIRST_CARD && state.shelf_input(hwnd,id,msg,wp,lp){return 0}
     match msg{
         WM_SETFOCUS|WM_KILLFOCUS=>{InvalidateRect(hwnd,null(),0);InvalidateRect(state.view.get(),null(),0);}
         WM_MOUSEWHEEL=>return SendMessageW(state.grid.get(),msg,wp,lp),
@@ -624,6 +649,7 @@ unsafe extern "system" fn child_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize,sub:usi
 
 unsafe extern "system" fn view_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize,sub:usize,data:usize)->isize{
     let s=&*(data as *const State);let grid=hwnd==s.grid.get();
+    if grid && s.drag_input(msg,lp){return 0}
     match msg{
         WM_COMMAND=>return SendMessageW(GetParent(s.view.get()),WM_COMMAND,wp,lp),
         WM_CONTEXTMENU=>return SendMessageW(GetParent(s.view.get()),WM_COMMAND,((CONTEXT as usize)<<16)|if grid{GRID}else{VIEW}as usize,hwnd as _),

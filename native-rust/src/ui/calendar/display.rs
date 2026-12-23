@@ -24,30 +24,43 @@ struct Geometry{
     columns:i32,
     rows:i32,
     width:i32,
+    quarters:bool,
 }
 impl Geometry{
     fn new(ui:&Ui,r:RECT)->Self{
         let p=|n|ui.px(n);
         let width=((r.right-r.left)*45/100).min(p(390));
         let (columns,rows)=if ui.calendar.view==View::Year{(4,3)}else{(7,6)};
-        let top=r.top+p(if ui.calendar.fiscal.is_some(){55}else{35});
+        let top=r.top+p(if ui.calendar.fiscal.is_some() || ui.calendar.view==View::Week{55}else{35});
+        let quarters=ui.calendar.year_range().is_some_and(Fiscal::full_weeks);
         let grid=match ui.calendar.view{
             View::Year=>RECT{top,..r},
             View::Week=>RECT{right:r.left+width,top,..r},
-            View::Month=>RECT{right:r.left+width,top:top+p(16),..r},
+            View::Month=>RECT{left:r.left+p(30),right:r.left+width,top:top+p(16),..r},
         };
         let agenda=RECT{left:r.left+width+p(26),top,..r};
-        Self{grid,agenda,columns,rows,width}
+        Self{grid,agenda,columns,rows,width,quarters}
     }
     fn cell(&self,index:i32)->RECT{
         let g=self.grid;
         let x=|i|g.left+(g.right-g.left)*i/self.columns;
         let y=|i|g.top+(g.bottom-g.top)*i/self.rows;
-        let (col,row)=(index%self.columns,index/self.columns);
+        let (col,row)=if self.quarters{(index/self.rows,index%self.rows)}else{(index%self.columns,index/self.columns)};
         RECT{left:x(col),right:x(col+1),top:y(row),bottom:y(row+1)}
     }
 }
 impl Ui{
+    // Keep the unused part of a short agenda responsive to the wheel, too.
+    pub(crate) fn week_wheel_target(&self,root:Handle,mut point:windows_sys::Win32::Foundation::POINT)->Option<Handle>{
+        if self.page!="calendar" || self.calendar.view!=View::Week || self.calendar.rows.is_empty()
+            || root!=self.hwnd.0 || !self.expanded || crate::island::frame().animating{return None}
+        let body=self.body();
+        let r=RECT{left:body.left+self.px(30),right:body.right-self.px(30),top:body.top+self.px(88),bottom:body.bottom-self.px(17)};
+        let g=Geometry::new(self,r);
+        let area=if self.calendar.detail.is_some(){g.grid}else{RECT{left:r.left,..g.agenda}};
+        unsafe{ScreenToClient(root,&mut point);(PtInRect(&area,point)!=0).then_some(self.list)}
+    }
+
     pub(in crate::ui) fn layout_calendar(&self,on:bool,r:RECT){
         let c=&self.calendar;
         if !on{
@@ -72,26 +85,51 @@ impl Ui{
             place(7+i,r.left+g.width-step*(3-i as i32),r.top,step-p(2),p(27));
         }
         for i in 0..42{
-            if i>=c.view.count(){show(controls[10+i],false);continue}
-            let date=c.cell(i);
-            let name=if c.view==View::Year{format!("{} {}",date.name(),date.year)}else{date.caption()};
-            caption(controls[10+i],&name);
+            let index=TITLES.len()+i;
+            if i>=c.view.count(){show(controls[index],false);continue}
+            let name=if c.view==View::Year{
+                let month=c.period(i).month;
+                format!("{} {}",month.name(),month.year)
+            }else{c.cell(i).caption()};
+            caption(controls[index],&name);
             let b=g.cell(i as i32);
-            place(10+i,b.left,b.top,b.right-b.left,b.bottom-b.top);
+            place(index,b.left,b.top,b.right-b.left,b.bottom-b.top);
         }
         for i in [1,3,4,5]{show(controls[i],if i<4{event.is_none()}else{event.is_some()});}
         let week=c.view==View::Week;
         let year=c.view==View::Year;
         let list=(week || event.is_none()) && !c.rows.is_empty();
         if year{show(controls[3],false);}
+        if let Some(f)=c.fiscal.filter(|f|year && f.has_year_grid()){
+            let mode=if c.year_range().is_some(){"Calendar year".to_owned()}else{format!("FY {}",f.end.year)};
+            caption(controls[10],&mode);
+            place(10,a.right-p(164),r.top,p(100),p(27));
+        }else{show(controls[10],false);}
         show(self.list,list);
         let detail=controls[6];
         if list{
             let area=if week && event.is_some(){g.grid}
                 else if week{RECT{left:r.left,..a}}else{a};
             let footer=if c.schedule.more || c.error.is_some(){p(18)}else{0};
-            pos(self.list,area.left,area.top,area.right-area.left,area.bottom-area.top-footer);
-            unsafe{SendMessageW(self.list,LB_SETITEMHEIGHT,0,p(if week{38}else{47})as _);}
+            let row_height=p(if week{38}else{47});
+            let available=area.bottom-area.top-footer;
+            // A Windows list box clamps its top index so the final page is
+            // filled. On short weeks leave room below the real rows instead
+            // of adding selectable blank entries to the agenda.
+            let height=if week{
+                let start=c.current_week_start();
+                if start>0{available.min((c.rows.len()-start)as i32*row_height)}else{available}
+            }else{available};
+            let top=if week{
+                Some(c.week_top.take().unwrap_or_else(||unsafe{SendMessageW(self.list,LB_GETTOPINDEX,0,0).max(0)as usize}))
+            }else{None};
+            pos(self.list,area.left,area.top,area.right-area.left,height);
+            unsafe{
+                SendMessageW(self.list,LB_SETITEMHEIGHT,0,row_height as _);
+                if let Some(index)=top{
+                    SendMessageW(self.list,LB_SETTOPINDEX,index,0);
+                }
+            }
         }
         if let Some(e)=event{
             place(4,a.left,r.top,p(56),p(27));
@@ -123,16 +161,33 @@ impl Ui{
         let edge=chrome::divider(self.appearance);
         let step=(g.width/6).min(p(51));
         chrome::text(dc,rect(r.left+p(62),r.top,g.width-step*3-p(65),p(27)),&c.title(),self.fonts[4],ink,LEFT);
+        let banner=rect(r.left+p(4),r.top+p(30),r.right-r.left-p(8),p(20));
         if let Some(fiscal)=c.fiscal{
-            let mut caption=fiscal.caption(c.day);
+            let week=if c.view==View::Week{fiscal.row_week(c.day.monday())}else{fiscal.week(c.day)};
+            let mut caption=fiscal.caption();
+            if let Some(week)=week{
+                caption.push_str(&format!("    ·    Week {week}"));
+            }else if c.year_range().is_none(){caption.push_str("    ·    Outside fiscal year");}
             if let Some(label)=fiscal.boundary(c.day){caption.push_str(&format!("    ·    {label}"));}
-            chrome::text(dc,rect(r.left+p(4),r.top+p(30),r.right-r.left,p(20)),&caption,self.fonts[1],accent,LEFT);
+            chrome::text(dc,banner,&caption,self.fonts[1],accent,LEFT);
+        }else if c.view==View::Week{
+            chrome::text(dc,banner,&format!("Week {}",c.day.iso_week()),self.fonts[1],accent,LEFT);
         }
         if c.view==View::Year{return}
         if c.view==View::Month || c.detail.is_some(){
             chrome::fill(dc,rect(a.left-p(13),r.top+p(3),p(1),r.bottom-r.top-p(6)),edge);
         }
         if c.view==View::Month{
+            let gutter=RECT{left:r.left,right:g.grid.left,top:g.grid.top-p(19),bottom:g.grid.top};
+            chrome::text(dc,gutter,"WK",self.fonts[10],accent,CENTER);
+            for i in 0..6{
+                let day=c.cell(i*7);
+                if let Some(number)=c.row_week(day){
+                    let row=g.cell((i*7) as i32);
+                    let bounds=RECT{top:row.top,bottom:row.bottom-p(3),..gutter};
+                    chrome::text(dc,bounds,&number.to_string(),self.fonts[1],accent,CENTER);
+                }
+            }
             for (i,day) in WEEKDAYS.iter().enumerate(){
                 let cell=g.cell(i as i32);
                 chrome::text(dc,RECT{top:g.grid.top-p(19),bottom:g.grid.top,..cell},day,self.fonts[3],muted,CENTER);
@@ -162,7 +217,7 @@ impl Ui{
 
     pub(in crate::ui) fn draw_calendar_button(&self,d:&DRAWITEMSTRUCT)->bool{
         let id=d.CtlID as u16;
-        if !(FIRST..=YEAR).contains(&id) && !(CELL..END).contains(&id){return false}
+        if !(FIRST..=YEAR_MODE).contains(&id) && !(CELL..END).contains(&id){return false}
         let c=&self.calendar;
         let dc=d.hDC;
         let p=|n|self.px(n);
@@ -173,7 +228,7 @@ impl Ui{
         let focus=chrome::visible_focus()&&d.itemState&ODS_FOCUS!=0&&d.itemState&ODS_NOFOCUSRECT==0;
         let cell=id>=CELL;
         let date=if cell{c.cell((id-CELL)as usize)}else{c.day};
-        let same=|other:Date|if c.view==View::Year{date.month==other.month && date.year==other.year}else{date==other};
+        let same=|other:Date|if c.view==View::Year{c.period((id-CELL)as usize).contains(other)}else{date==other};
         let active=if cell{same(c.day)}else{id==match c.view{View::Month=>MONTH,View::Week=>WEEK,View::Year=>YEAR}};
         let today=cell && same(Date::default());
         let plain=cell && c.view==View::Month;
@@ -192,7 +247,7 @@ impl Ui{
         let cx=r.right/2;
         if cell{
             match c.view{
-                View::Year=>self.mini_month(dc,tile,date),
+                View::Year=>self.mini_month(dc,tile,(id-CELL)as usize),
                 View::Month=>{
                     if c.fiscal.and_then(|f|f.boundary(date)).is_some(){
                         chrome::panel(dc,tile,p(6),chrome::mix(face,accent,55),accent);
@@ -209,7 +264,11 @@ impl Ui{
             let icon=match id{FIRST=>Icon::Previous,3982=>Icon::Next,_=>Icon::Refresh};
             chrome::icon(dc,cx-p(7),(r.bottom-p(14))/2,p(14),icon,fg,face);
         }else{
-            chrome::text(dc,r,TITLES[(id-FIRST)as usize],self.fonts[if active{1}else{0}],fg,CENTER);
+            if id==YEAR_MODE{
+                chrome::text(dc,r,&window_text(d.hwndItem,64),self.fonts[0],fg,CENTER);
+            }else{
+                chrome::text(dc,r,TITLES[(id-FIRST)as usize],self.fonts[if active{1}else{0}],fg,CENTER);
+            }
         }
         true
     }
@@ -219,37 +278,46 @@ impl Ui{
         let heading=self.px(20).min(height/6);
         let top=area.top+heading;
         let y=move |i|top+(height-heading)*i/7;
-        let x=move |i|area.left+(area.right-area.left)*i/7;
+        let x=move |i|area.left+(area.right-area.left)*(i+1)/8;
         (RECT{bottom:top,..area},move |col,row|RECT{left:x(col),right:x(col+1),top:y(row),bottom:y(row+1)})
     }
-    pub(super) fn clicked_date(&self,date:Date)->Option<Date>{
+    pub(super) fn clicked_date(&self,period:Period)->Option<Date>{
         let (handle,x,y)=CLICK.get()?;
         let mut r=RECT::default();
         unsafe{GetClientRect(handle,&mut r);}
         let (_,cell)=self.month_grid(chrome::inset(r,self.px(2)));
-        let first=Date{day:1,..date}.weekday();
-        (1..=date.length()).find_map(|day|{
-            let index=first+day-1;
+        (0..42).find_map(|index|{
             let b=cell(index%7,1+index/7);
-            ((b.left..b.right).contains(&x) && (b.top..b.bottom).contains(&y)).then_some(Date{day,..date})
+            if (b.left..b.right).contains(&x) && (b.top..b.bottom).contains(&y){period.day(index)}else{None}
         })
     }
-    fn mini_month(&self,dc:HDC,r:RECT,date:Date){
+    fn mini_month(&self,dc:HDC,r:RECT,index:usize){
         let c=&self.calendar;
+        let period=c.period(index);
+        let date=period.month;
         let p=|n|self.px(n);
         let (bg,_,ink,accent)=self.appearance;
         let muted=chrome::muted(self.appearance);
         let today=Date::default();
         let (heading,cell)=self.month_grid(r);
-        let title=if c.cell(0).year!=c.cell(11).year{format!("{} {}",date.name(),date.year)}else{date.name().to_string()};
+        let title=if c.year_range().is_some_and(Fiscal::full_weeks){
+            format!("Q{}    {} {}",1+index/3,date.name(),date.year)
+        }else if c.year_range().is_some(){format!("{} {}",date.name(),date.year)}
+        else{date.name().to_string()};
         chrome::text(dc,heading,&title,self.fonts[1],ink,CENTER);
+        chrome::text(dc,cell(-1,0),"WK",self.fonts[10],accent,CENTER);
         for (col,name) in WEEKDAYS.iter().enumerate(){
             chrome::text(dc,cell(col as i32,0),&name[..2],self.fonts[8],muted,CENTER);
         }
-        let first=Date{day:1,..date}.weekday();
-        for n in 1..=date.length(){
-            let day=Date{day:n,..date};
-            let index=first+n-1;
+        for row in 0..6{
+            let monday=period.first.monday().days(7*row);
+            if monday.key()>period.last.key(){break}
+            if let Some(number)=c.row_week(monday){
+                chrome::text(dc,cell(-1,1+row),&number.to_string(),self.fonts[10],accent,CENTER);
+            }
+        }
+        for index in 0..42{
+            let Some(day)=period.day(index)else{continue};
             let bounds=cell(index%7,1+index/7);
             let boundary=c.fiscal.and_then(|f|f.boundary(day)).is_some();
             let marked=day==today || day==c.day || boundary;
@@ -257,7 +325,7 @@ impl Ui{
                 chrome::panel(dc,chrome::inset(bounds,1),p(4),chrome::mix(bg,accent,60),if day==today || boundary{accent}else{bg});
             }
             let font=if marked{1}else if bounds.bottom-bounds.top<p(13){8}else{0};
-            chrome::text(dc,bounds,&n.to_string(),self.fonts[font],if marked{accent}else{ink},CENTER);
+            chrome::text(dc,bounds,&day.day.to_string(),self.fonts[font],if marked{accent}else if day.month!=date.month{muted}else{ink},CENTER);
         }
     }
 

@@ -50,10 +50,16 @@ impl Date{
         self
     }
     // January 1, year 1 was a Monday in the proleptic Gregorian calendar.
-    pub fn weekday(self)->i32{
+    pub fn ordinal(self)->i32{
         let y=self.year-1;
         let before=(1..self.month).map(|month|Self{month,..self}.length()).sum::<i32>();
-        (365*y+y/4-y/100+y/400+before+self.day-1)%7
+        365*y+y/4-y/100+y/400+before+self.day-1
+    }
+    pub fn weekday(self)->i32{self.ordinal()%7}
+    pub fn iso_week(self)->i32{
+        let thursday=self.days(3-self.weekday());
+        let january=Self{year:thursday.year,month:1,day:1};
+        1+(thursday.ordinal()-january.ordinal())/7
     }
     pub fn monday(self)->Self{self.days(-self.weekday())}
     pub fn grid_start(self)->Self{Self{day:1,..self}.monday()}
@@ -62,6 +68,8 @@ impl Date{
 fn civil_dates_and_month_grids(){
     let leap=Date{year:2024,month:2,day:29};
     assert_eq!(leap.weekday(),3);
+    assert_eq!(Date{year:2027,month:1,day:1}.iso_week(),53);
+    assert_eq!(Date{year:2027,month:1,day:4}.iso_week(),1);
     assert_eq!(leap.months(12).key(),20250228);
     assert_eq!(leap.days(1).key(),20240301);
     assert_eq!(leap.grid_start().key(),20240129);

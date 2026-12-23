@@ -81,9 +81,9 @@ pub(crate) unsafe fn route_wheel(msg: &mut MSG) {
     if root.is_null() { return; }
     let hit = WindowFromPoint(point);
     if !hit.is_null() && GetAncestor(hit, GA_ROOT) != root { return; }
-    // Home's picker, preview and footer are siblings within one note card.
-    if let Some(editor) = crate::read_ui(|ui| ui.home_wheel_target(root, point)).flatten() {
-        msg.hwnd = editor;
+    // Keep the wheel on the hovered Home pane even when its content fits.
+    if let Some(target) = crate::read_ui(|ui| ui.home_wheel_target(root, point).or_else(||ui.week_wheel_target(root,point))).flatten() {
+        msg.hwnd = target;
         return;
     }
     let mut window = root;

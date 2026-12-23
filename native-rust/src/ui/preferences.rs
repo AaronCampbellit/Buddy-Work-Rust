@@ -100,6 +100,10 @@ impl Ui{
             unsafe{SendMessageW(v.labels[i],WM_SETFONT,font as _,0);}
             if key!="space"{v.content.place(self,v.labels[i],0,y+if plain{0}else{4},if plain{w-8}else{w-right-18},ht-2);}else{show(v.labels[i],false)}
             if plain{show(v.values[i],false)}else{
+                let legacy;
+                let value=if matches!(key,"fiscalStart"|"fiscalEnd") && !value.is_empty() && super::calendar::picker_date(value).is_none(){
+                    legacy=format!("Set year ({value})");legacy.as_str()
+                }else{value};
                 let label=if key=="download"{activity::download_caption()}else if boolean{title}else if value.is_empty(){"Choose…"}else{value};
                 caption(v.values[i],label);
                 unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(v.values[i],((key!="update" || !activity::checking_for_update()) && (key!="download" || download.is_some()) && (key!="capture" || !capturing)) as _);}
@@ -165,6 +169,7 @@ impl Ui{
             if let Some(index)=core::OPTIONS.iter().position(|o|o.0==key){
                 let (_,_,default,format)=core::OPTIONS[index];let old=core::setting(self,key,default);
                 let val=if format=="on · off"{Some(if old=="on"{"off".into()}else{"on".into()})}
+                    else if matches!(key,"fiscalStart"|"fiscalEnd"){crate::shell::fiscal_date(self,title,format,old)}
                     else if format.contains(" · ")||key=="display"{
                         let opts=if key=="display"{std::iter::once("primary".into()).chain(crate::shell::screens().into_iter().map(|s|s.0)).collect::<Vec<_>>()}else{format.split(" · ").map(str::to_owned).collect()};
                         self.choose(v.values[(id-ROW)as usize],&opts).map(|i|opts[i].clone())

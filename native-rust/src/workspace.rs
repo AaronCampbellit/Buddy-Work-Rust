@@ -3,6 +3,7 @@ mod files;
 pub(crate) mod markup;
 pub(crate) const MARKUP_CHANGED:u32=windows_sys::Win32::UI::WindowsAndMessaging::WM_APP+84;
 mod platform;
+pub(crate) mod quick;
 pub(crate) use platform::{formatted_clipboard,image_available};
 pub(crate) fn downloads_dir()->Option<PathBuf>{platform::downloads()}
 pub(crate) fn reveal_download(path:&Path)->Result<(),String>{platform::reveal(path)}
@@ -317,7 +318,7 @@ pub fn render(ui:&mut Ui,page:&str)->String{
     let indexes=indexes(ui,page);if page=="clipboard"&&indexes.is_empty(){crate::inline_images::set_clipboard(ui,None);}let captions=indexes.iter().map(|i|caption(page,&ui.records[key(page)][*i])).collect::<Vec<_>>();
     ui.set_rows(&captions);if let Some(i)=indexes.first(){ui.select_row(0);detail(ui,page,&ui.records[key(page)][*i]);}else{ui.set_detail("");}
     ui.refresh_workspaces();
-    match page{"clipboard"=>"Clipboard history","markup"=>"Choose a clipboard image, import a file, or paste an image.","quick"=>"Enter a website URL and label to create a pin.","files"=>"Drop files here to link them or save independent copies.","downloads"=>"Recent downloads and partial-file sizes.",_=>""}.into()
+    match page{"clipboard"=>"Clipboard history","markup"=>"Choose a clipboard image, import a file, or paste an image.","quick"=>"Add an app or link. Drag cards to reorder them.","files"=>"Drop files here to link them or save independent copies.","downloads"=>"Recent downloads and partial-file sizes.",_=>""}.into()
 }
 fn persist_rows(ui:&mut Ui,page:&str,edit:impl FnOnce(&mut Vec<Vec<String>>))->Result<(),String>{
     let previous=ui.records.get(page).cloned().unwrap_or_default();
@@ -391,14 +392,12 @@ fn run_action(ui:&mut Ui,page:&str,action:&str,card:Option<usize>,visible_page:&
         "relocate" if page=="files"=>{let Some(dir)=platform::choose_folder(hwnd)else{return Ok("Canceled.".into())};files::relocate(ui,dir)?}
         "new" if page=="quick"=>{ui.set_input("");ui.set_detail("");return Ok("Enter the website URL and its display name.".into());}
         "app"|"addapp"|"addweb" if page=="quick"=>{
-            let target=if action=="app"{let Some(p)=platform::choose_files(hwnd,false,true)?.into_iter().next()else{return Ok("Canceled.".into())};if !p.extension().is_some_and(|s|s.eq_ignore_ascii_case("exe")){return Err("Choose a Windows executable.".into());}p.to_string_lossy().into_owned()}else if action=="addapp"{
-                let path=PathBuf::from(ui.input().trim());
-                if !path.is_absolute()||!path.is_file()||!path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("exe")){return Err("Choose an existing Windows executable.".into());}
-                path.to_string_lossy().into_owned()
-            }else{let s=ui.input().trim().to_string();if !files::valid_url(&s){return Err("Enter a full HTTP or HTTPS URL.".into());}s};
-            if ui.records.get("quick").is_some_and(|r|r.len()>=16){return Err("Quick Access holds 16 pins.".into());}
-            let supplied=ui.detail();let label=if action=="app"{Path::new(&target).file_stem().unwrap_or_default().to_string_lossy().into_owned()}else if supplied.trim().is_empty(){target.clone()}else{supplied.trim().chars().take(120).collect()};
-            persist_rows(ui,"quick",|r|r.push(vec![target,label,if action=="addweb"{"web"}else{"app"}.into()]))?;"Pin added.".into()}
+            let (target,label)=if action=="app"{
+                let Some(p)=quick::browse(ui)? else{return Ok("Canceled.".into())};
+                (p,String::new())
+            }else{(ui.input(),ui.detail())};
+            quick::save_pin(ui,None,action!="addweb",&target,&label)?;
+            "Pin added.".into()}
         "remove"=>{let(i,row)=current(ui)?;if page=="files"&&get(&row,2)=="copy"&&!files::missing_copy(&row){return Err("Use Delete saved copy to remove this managed item.".into());}if page=="downloads" && row.len()>=5{
                 let markers=ui.records.entry("downloads_dismissed".into()).or_default();
                 markers.push(vec![row[0].clone(),row[3].clone(),row[4].clone()]);
@@ -451,6 +450,7 @@ pub fn drop_files(ui:&mut Ui,paths:Vec<PathBuf>)->Result<String,String>{
     }
     if ui.page=="markup"{if let Some(p)=paths.first(){import_file(ui,p)?;return Ok("Editor opened.".into());}}
     if paths.is_empty(){return Ok("No files dropped.".into());}
+    if ui.fill_dropped_app(&paths){return Ok(String::new());}
     let copy=if ui.isolated{false}else{unsafe{use windows_sys::Win32::UI::WindowsAndMessaging::*;let result=MessageBoxW(ui.hwnd.0,platform::wide("Save independent copies? Choose No to link the original items.").as_ptr(),platform::wide("Add to Buddy file shelf").as_ptr(),MB_YESNOCANCEL|MB_ICONQUESTION);if result==IDCANCEL{return Ok("Canceled.".into());}result==IDYES}};
     let s=files::add(ui,paths,copy)?;ui.navigate("files");Ok(s)
 }

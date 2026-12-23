@@ -239,6 +239,8 @@ unsafe fn place(hwnd:HWND,bounds:(i32,i32,i32,i32),visible:bool){
 
 #[derive(Default)]
 struct NoteHint {
+    wheel:crate::ui::WheelMotion,
+    line:Cell<i32>,
     font:Cell<HFONT>,color:Cell<u32>,ink:Cell<Option<(u32,u32,u32)>>,
     painted:Cell<Option<(i32,i32)>>,
 }
@@ -323,6 +325,7 @@ impl Controls{
         self.input.body_twips.set(css_px*15);
         unsafe {
             if self.hint.ink.replace(Some((text,accent,field)))!=Some((text,accent,field)){self.hint.painted.set(None);InvalidateRect(self.editor,null(),0);}
+            self.hint.line.set((font_px*3/2).max(1));
             let previous=self.style.get();
             if previous!=state {
                 if previous.0!=field{SendMessageW(self.editor,EM_SETBKGNDCOLOR,0,field as _);}
@@ -451,11 +454,14 @@ impl Controls{
         if self.document.borrow().as_ref().is_some_and(|old|old.id==key.id) {
             unsafe{SendMessageW(self.editor,EM_GETSCROLLPOS,0,&mut scroll as *mut _ as _);}
         }
+        self.hint.wheel.reset();
         unsafe{SendMessageW(self.editor,EM_SETREADONLY,0,0);}
         let result=self.load_row(ui,row);
         unsafe{SendMessageW(self.editor,EM_SETREADONLY,1,0);}
         result?;
         unsafe{SendMessageW(self.editor,EM_SETSCROLLPOS,0,&scroll as *const _ as _);}
+        self.hint.painted.set(None);
+        unsafe{InvalidateRect(self.editor,null(),0);}
         self.document.replace(Some(key));
         Ok(())
     }
@@ -838,6 +844,11 @@ unsafe fn paint_note_ink(h:HWND,state:&NoteHint){
     // formatting. Preserve the undo stack and modified state through this call.
     let mut scroll=windows_sys::Win32::Foundation::POINT::default();
     SendMessageW(h,EM_GETSCROLLPOS,0,&mut scroll as *mut _ as _);
+    // Msftedit rejects even temporary TOM color changes on a read-only
+    // document. Allow just this synchronous display pass, without pumping
+    // input, and restore read-only before returning to the window procedure.
+    let readonly=GetWindowLongW(h,GWL_STYLE) as u32 & ES_READONLY as u32 != 0;
+    if readonly{SendMessageW(h,windows_sys::Win32::UI::Controls::EM_SETREADONLY,0,0);}
     let suspended=doc.Undo(tomSuspend.0).is_ok();
     let modified=SendMessageW(h,EM_GETMODIFY_,0,0);
     let mask=SendMessageW(h,EM_GETEVENTMASK,0,0);
@@ -862,6 +873,7 @@ unsafe fn paint_note_ink(h:HWND,state:&NoteHint){
         cp=next;
     }
     if suspended{let _=doc.Undo(tomResume.0);}
+    if readonly{SendMessageW(h,windows_sys::Win32::UI::Controls::EM_SETREADONLY,1,0);}
     let mut current=windows_sys::Win32::Foundation::POINT::default();
     SendMessageW(h,EM_GETSCROLLPOS,0,&mut current as *mut _ as _);
     if current.x!=scroll.x||current.y!=scroll.y{SendMessageW(h,EM_SETSCROLLPOS,0,&scroll as *const _ as _);}
@@ -872,6 +884,28 @@ unsafe fn paint_note_ink(h:HWND,state:&NoteHint){
 unsafe extern "system" fn hint_proc(h:HWND,msg:u32,wp:usize,lp:isize,sub:usize,data:usize)->isize {
     if msg==WM_NCDESTROY {RemoveWindowSubclass(h,Some(hint_proc),sub);return DefSubclassProc(h,msg,wp,lp);}
     let hint=&*(data as *const NoteHint);
+    if GetDlgCtrlID(h)==HOME_BODY as i32 {
+        if msg==WM_MOUSEWHEEL && wp&0x000c==0 {
+            // Hover opens the island without activating it. Move the viewport
+            // directly so RichEdit never needs focus or a full wheel notch.
+            let mut area=RECT::default();
+            GetClientRect(h,&mut area);
+            let dy=hint.wheel.distance((wp>>16) as i16,hint.line.get(),area.bottom);
+            if dy!=0 {
+                let mut point=windows_sys::Win32::Foundation::POINT::default();
+                SendMessageW(h,EM_GETSCROLLPOS,0,&mut point as *mut _ as _);
+                point.y=point.y.saturating_add(dy).max(0);
+                SendMessageW(h,EM_SETSCROLLPOS,0,&point as *const _ as _);
+                InvalidateRect(h,null(),0);
+            }
+            return 0;
+        }
+        // RichEdit can discard temporary run colors on resize or focus changes.
+        if matches!(msg,WM_SHOWWINDOW|WM_SIZE|WM_THEMECHANGED|WM_SETFOCUS|WM_KILLFOCUS){
+            hint.painted.set(None);
+            InvalidateRect(h,null(),0);
+        }
+    }
     if matches!(msg,WM_SETTEXT|WM_CHAR|WM_KEYDOWN|WM_PASTE|WM_CUT|WM_CLEAR|WM_UNDO|0xc7|WM_IME_COMPOSITION|EM_REDO|EM_STREAMIN|EM_SETTEXTEX|EM_SETCHARFORMAT|EM_REPLACESEL_){hint.painted.set(None);}
     if matches!(msg,WM_PAINT|WM_PRINT|WM_PRINTCLIENT){paint_note_ink(h,hint);}
     let result=DefSubclassProc(h,msg,wp,lp);
@@ -995,6 +1029,16 @@ mod tests{
                 assert!(ink_in_run(marked,readable_ink(0x6d6900,0))>10,"adapt highlighted ink to its actual background");
                 let saved=edit.format().unwrap().unwrap();assert!(!saved.contains(r"\red244\green241\blue246")&&!saved.contains(r"\red9\green24\blue41"));saved
             };
+            let home=Controls::create(parent,HOME_BODY).unwrap();
+            ui.records.insert(format_key("map"),vec![vec![rtf.into()]]);
+            for palette in [dark,light,dark]{
+                ui.appearance=palette;
+                home.note_layout(true,area,100,palette,10);
+                home.load_home(&ui,&note).unwrap();
+                verify(&home,palette,10);
+                assert_ne!(GetWindowLongW(home.editor,GWL_STYLE) as u32 & ES_READONLY as u32,0);
+                crate::ui::show(home.editor,false);
+            }
             for css in [10,13]{
                 let edit=Controls::new(parent).unwrap();ui.records.insert(format_key("map"),vec![vec![rtf.into()]]);edit.note_layout(true,area,100,dark,css);edit.load_row(&ui,&note).unwrap();
                 verify(&edit,dark,css);verify(&edit,light,css);let saved=verify(&edit,dark,css);

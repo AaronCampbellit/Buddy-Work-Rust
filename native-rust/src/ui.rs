@@ -20,6 +20,7 @@ pub(crate) use devices_view::CAMERA_OPTIONS_READY;
 mod editor_views;
 mod editor_navigation;
 mod home_media;
+mod home;
 mod notification_popup;
 pub(crate) use notification_popup::{refresh as refresh_notification_popup,is_open as notification_popup_open};
 use widgets_page::WidgetsPage;
@@ -165,6 +166,7 @@ pub struct Ui {
     note_controls:std::cell::OnceCell<notes_view::NoteControls>,
     diagnostics:std::cell::OnceCell<diagnostics::Diagnostics>,
     preferences:std::cell::OnceCell<preferences::Preferences>,
+    dashboard:std::cell::OnceCell<home::Dashboard>,
     home_images:std::cell::OnceCell<Result<inline_images::Controls,String>>,
     home_media:std::cell::OnceCell<home_media::Controls>,
     editor_views:std::cell::OnceCell<editor_views::EditorViews>,
@@ -226,7 +228,7 @@ impl Ui{
         Ok(Self{hwnd,profile,records,page:"home",isolated,calendar:Default::default(),markup:None,pending_widget_note:None,pending_page:None,read_error,paused:false,expanded:isolated,collapsed_at:None,opened_by_hover:false,
             hidden_until:None,camera_check:Instant::now(),call_state:None,locked:false,suppressed:false,new_note:false,dirty_note:false,due_note:None,active_note:None,search:String::new(),note_ids:vec![],note_counts:vec![],note_matches:Default::default(),note_list_model:None,note_list,utility_list:list,
             last_removed:None,actions:vec![],navigation:PAGES.iter().map(|p|p.0).collect(),nav,list,input_box,detail_box,title,input_label,detail_label,notice,more,more_go,compact,buttons,
-            last_header:None,images,home_images:Default::default(),widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),card_selection:Default::default(),card_detail:Default::default(),preferences:Default::default(),diagnostics:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,monitor_dpi:crate::shell::dpi(hwnd.0),zoom:100,quitting:false})
+            last_header:None,images,dashboard:Default::default(),home_images:Default::default(),widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),card_selection:Default::default(),card_detail:Default::default(),preferences:Default::default(),diagnostics:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,monitor_dpi:crate::shell::dpi(hwnd.0),zoom:100,quitting:false})
     }
     fn widgets_page(&self)->&WidgetsPage{
         self.widgets_page.get_or_init(||WidgetsPage::new(self.hwnd.0,self.fonts[0],[self.records.get("notes").is_some_and(|r|r.len()>64),self.records.get("clipboard").is_some_and(|r|r.len()>64)]))
@@ -389,7 +391,7 @@ impl Ui{
         if key=="new" && self.page=="notes" {crate::shell::focus(self.input_box);}
     }
     pub(crate) fn command(&mut self,id:u16,code:u16){
-        if self.calendar_command(id,code) || self.diagnostic_command(id,code) || self.home_media_command(id,code) || self.note_command(id,code) || self.handle_workspaces(id,code) || self.preference_command(id,code) || self.editor_command(id,code) || self.device_command(id,code){return}
+        if self.home_command(id,code) || self.calendar_command(id,code) || self.diagnostic_command(id,code) || self.home_media_command(id,code) || self.note_command(id,code) || self.handle_workspaces(id,code) || self.preference_command(id,code) || self.editor_command(id,code) || self.device_command(id,code){return}
         if inline_images::command(self,id,code) || WidgetsPage::command(self,id,code){return}
         if self.island_command(id,code){return}
         if id==NAV && code==LBN_SELCHANGE as u16{let index=unsafe{SendMessageW(self.nav,LB_GETCURSEL,0,0)};if let Some(&p)=self.navigation.get(index as usize){self.switch_page(p);}}

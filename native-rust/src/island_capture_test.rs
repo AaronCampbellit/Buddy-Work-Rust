@@ -48,13 +48,19 @@ unsafe fn create_app(folder:&Path,open:bool,widgets:&[island::Widget])->HWND {
     create_window(folder,open,widgets)
 }
 unsafe fn create_window(folder:&Path,open:bool,widgets:&[island::Widget])->HWND{
+    create_window_with_records(folder,open,widgets,None)
+}
+unsafe fn create_window_with_records(folder:&Path,open:bool,widgets:&[island::Widget],seed:Option<storage::Records>)->HWND{
     let name=wide(CLASS);let inst=GetModuleHandleW(null());
     let class=WNDCLASSW{lpfnWndProc:Some(window_proc),hInstance:inst,lpszClassName:name.as_ptr(),..Default::default()};
     RegisterClassW(&class);
     let hwnd=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_COMPOSITED,name.as_ptr(),wide("Isolated Buddy visual capture").as_ptr(),
         WS_POPUP|WS_CLIPCHILDREN,0,0,840,300,null_mut(),null_mut(),inst,null());
     assert!(!hwnd.is_null());
-    let mut ui=Ui::new(TypedWindow(hwnd),folder.to_owned(),true).unwrap();
+    let mut ui=match seed{
+        Some(records)=>Ui::from_records(TypedWindow(hwnd),folder.to_owned(),true,records,None),
+        None=>Ui::new(TypedWindow(hwnd),folder.to_owned(),true),
+    }.unwrap();
     assert!(ui.read_error.is_none(),"fixture unreadable {:?}",ui.read_error);
     ui.expanded=open;ui.zoom=ui::slider::interface_scale(&ui);
     ui.apply_appearance();
@@ -1700,7 +1706,7 @@ fn search_resume_calendar_and_quick_settings(){
         // Wednesday, Dec 23 in the fourth week of the miniature December.
         let december_day=|button,column|{
             let mut bounds=RECT::default();GetClientRect(button,&mut bounds);
-            let x=bounds.right*(2*column+1)/14;
+            let x=bounds.right*(2*column+3)/16;
             let point=(x | ((bounds.bottom*2/3)<<16)) as isize;
             SendMessageW(button,WM_LBUTTONDOWN,1,point);
             SendMessageW(button,WM_LBUTTONUP,0,point);
@@ -1711,15 +1717,24 @@ fn search_resume_calendar_and_quick_settings(){
         with_ui(|u|{
             u.navigate("settings");
             core::set(u,"calendarView","Year");
-            core::set(u,"fiscalStart","07-01");core::set(u,"fiscalEnd","06-30");
+            core::set(u,"fiscalStart","2026-10-26");core::set(u,"fiscalEnd","2027-10-31");
             u.navigate("calendar");
         });
-        assert_eq!(ui::window_text(control(4000),50),"July 2026");
-        assert_eq!(ui::window_text(control(4011),50),"June 2027");
+        assert_eq!(ui::window_text(control(4000),50),"November 2026");
+        assert_eq!(ui::window_text(control(4011),50),"October 2027");
+        click(3990);
+        assert_eq!(ui::window_text(control(4000),50),"January 2026");
+        click(3990);
+        assert_eq!(ui::window_text(control(4001),50),"December 2026");
         capture("calendar-fiscal",hwnd,island::frame().body);
         // Select Tuesday, Dec 22 in the fiscal grid.
-        december_day(control(4005),1);
+        december_day(control(4001),1);
         assert_eq!(event_count(),2);
+        capture("calendar-fiscal-month",hwnd,island::frame().body);
+        click(3987);
+        assert_eq!(event_count(),8);
+        capture("calendar-fiscal-week",hwnd,island::frame().body);
+        click(3988);
         assert_ne!(shown(control(4022)),0);
         click(3982);
         assert_eq!(ui::window_text(control(4004),50),"January 1, 2027");
@@ -1756,4 +1771,319 @@ fn search_resume_calendar_and_quick_settings(){
         close_app(hwnd);
     });
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+#[ignore="two native calendar pickers on a private Windows desktop"]
+fn fiscal_pickers_change_only_the_chosen_boundary(){
+    use windows_sys::Win32::UI::Controls::{DTM_SETSYSTEMTIME,GDT_VALID,GDT_NONE};
+    unsafe extern "system" fn choose(owner:HWND,_:u32,id:usize,_:u32){
+        let popup=FindWindowW(windows_sys::w!("BuddyWorkRustDialog"),null());
+        if popup.is_null(){return}
+        KillTimer(owner,id);
+        let date=SYSTEMTIME{wYear:(id/10000)as u16,wMonth:(id/100%100)as u16,wDay:(id%100)as u16,..Default::default()};
+        let picker=GetDlgItem(popup,10);
+        if id==99{SendMessageW(picker,DTM_SETSYSTEMTIME,GDT_NONE as _,0);}
+        else{SendMessageW(picker,DTM_SETSYSTEMTIME,GDT_VALID as _,&date as *const _ as _);}
+        PostMessageW(popup,WM_COMMAND,IDOK as _,0);
+    }
+    let folder=env::temp_dir().join(format!("Buddy-fiscal-{}-{}",std::process::id(),core::now()));
+    fs::create_dir_all(&folder).unwrap();
+    workspace::with_private_test_desktop(||unsafe{
+        let hwnd=create_window(&folder,true,&[]);
+        with_ui(|u|u.navigate("settings"));
+        let pane=GetDlgItem(hwnd,3211);
+        let pick=|control,date,start:&str,end:&str|{
+            let button=GetDlgItem(pane,control);
+            assert!(!button.is_null());
+            assert_ne!(SetTimer(hwnd,date,50,Some(choose)),0);
+            SendMessageW(button,BM_CLICK,0,0);
+            KillTimer(hwnd,date);
+            with_ui(|u|{
+                assert_eq!(core::setting(u,"fiscalStart",""),start);
+                assert_eq!(core::setting(u,"fiscalEnd",""),end);
+            });
+        };
+        pick(3244,20261026,"2026-10-26","");
+        pick(3245,20271031,"2026-10-26","2027-10-31");
+        pick(3244,20261102,"2026-11-02","2027-10-31");
+        pick(3245,99,"2026-11-02","");
+        close_app(hwnd);
+    });
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+#[ignore="native Quick Access controls on a private Windows desktop"]
+fn quick_access_shelf(){
+    let folder=env::temp_dir().join(format!("Buddy-shelf-{}-{}",std::process::id(),core::now()));
+    fs::create_dir_all(&folder).unwrap();
+    workspace::with_private_test_desktop(||unsafe{
+        let hwnd=create_window(&folder,true,&[]);
+        with_ui(|u|{
+            core::set(u,"theme","dark");u.apply_appearance();
+            u.records.insert("quick".into(),[
+                ["https://example.org/guide","Team handbook","web"],
+                [r"C:\Windows\System32\notepad.exe","Notepad","app"],
+                ["https://example.org/travel","Travel planner","web"],
+                ["https://example.org/reports","Reports","web"],
+            ].map(|r|r.map(str::to_owned).to_vec()).to_vec());
+            u.records.insert("files".into(),vec![vec![folder.to_string_lossy().into_owned(),"Project files".into(),"link".into(),"0".into()]]);
+            u.navigate("quick");
+        });
+        let view=GetDlgItem(hwnd,2200);
+        let control=|id|GetDlgItem(view,id);
+        let visible=|h|GetWindowLongW(h,GWL_STYLE)as u32&WS_VISIBLE!=0;
+        let click=|id|{let h=control(id);assert!(visible(h),"control {id}");SendMessageW(h,BM_CLICK,0,0);};
+        let capture=|name|{
+            if let Some(dir)=env::var_os("BUDDY_UI_CAPTURE_DIR"){save(Path::new(&dir),name,&render(hwnd,island::frame().body));}
+        };
+        let grid=control(2201);
+        let card=|i|GetDlgItem(grid,2240+i*5);
+        assert!(visible(card(0)));
+        capture("quick-shelf");
+        click(2217);
+        assert!(!visible(grid));
+        let fill=|id,value:&str|{SetWindowTextW(control(id),wide(value).as_ptr());};
+        fill(2216,"example.org/guide");
+        click(2218);
+        assert!(visible(control(2216)));
+        assert_eq!(read_ui(|u|u.records["quick"].len()),Some(4));
+        fill(2216,"docs.example.org/planning");
+        fill(2215,"Project wiki");
+        capture("quick-link");
+        click(2222);
+        assert!(visible(grid));
+        click(2210);
+        with_ui(|u|assert!(u.fill_dropped_app(&[PathBuf::from(r"C:\Windows\System32\notepad.exe")])));
+        assert_eq!(ui::window_text(control(2216),200),r"C:\Windows\System32\notepad.exe");
+        capture("quick-app");
+        with_ui(|u|assert!(u.quick_escape()));
+        assert!(visible(grid));
+        // Simulate a profile write error. Neither collection should change.
+        with_ui(|u|u.read_error=Some("Profile is read-only.".into()));
+        let original=read_ui(|u|u.records.clone()).unwrap();
+        click(2217);
+        fill(2216,"docs.example.org/planning");
+        click(2218);
+        assert!(visible(control(2216)));
+        assert_eq!(read_ui(|u|u.records.clone()).unwrap(),original);
+        click(2222);
+        let move_right=||{SendMessageW(hwnd,WM_COMMAND,(0x7702<<16)|2240,card(0)as _);};
+        let coords=|x:i32,y:i32|((y<<16)|x) as isize;
+        let mut dest=POINT{x:35,y:35};
+        MapWindowPoints(card(1),grid,&mut dest,1);
+        SendMessageW(card(0),WM_LBUTTONDOWN,1,coords(20,30));
+        SendMessageW(card(0),WM_MOUSEMOVE,1,coords(70,30));
+        assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture(),grid);
+        SendMessageW(grid,WM_MOUSEMOVE,1,coords(dest.x,dest.y));
+        SendMessageW(grid,WM_LBUTTONUP,0,coords(dest.x,dest.y));
+        assert_ne!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture(),grid);
+        assert_eq!(read_ui(|u|u.records.clone()).unwrap(),original);
+        move_right();
+        assert_eq!(read_ui(|u|u.records.clone()).unwrap(),original);
+        with_ui(|u|{
+            u.read_error=None;
+            if let Err(e)=u.save(){
+                assert!(e.contains("0x80070005"),"{e}");
+                println!("Encrypted profile unavailable during UI test: {e}");
+            }
+        });
+        if folder.join("state-v1.dpapi").exists(){
+            move_right();
+            assert_eq!(read_ui(|u|u.records["quick"][0][4].clone()).as_deref(),Some("0"));
+            click(2217);
+            fill(2216,"docs.example.org/planning");
+            click(2218);
+            assert!(visible(grid));
+            let saved=storage::load(&folder).unwrap();
+            assert_eq!(saved["quick"][4][1],"docs.example.org");
+            assert_eq!(saved["quick"][0][4],"0");
+        }
+        close_app(hwnd);
+    });
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+#[ignore="Home note wheel input on an isolated Windows desktop"]
+fn home_hover_scroll(){
+    use windows::Win32::UI::Controls::RichEdit::EM_GETSCROLLPOS;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    let folder=env::temp_dir().join(format!("Buddy-home-{}-{}",std::process::id(),core::now()));
+    fs::create_dir_all(&folder).unwrap();
+    workspace::with_private_test_desktop(||unsafe{
+        let mut data=storage::Records::new();
+        data.insert("settings".into(),[
+            ["homeNote","demo"],["theme","dark"],["calendar","on"],
+            ["homeLayout","left|agenda,quick,pinned,reminders,timers,clock"]
+        ].map(|r|r.map(str::to_owned).to_vec()).to_vec());
+        data.insert("quick".into(),[["https://example.org","Project wiki","web"],["planner.exe","Planner","app"]].map(|r|r.map(str::to_owned).to_vec()).to_vec());
+        data.insert("clipboard".into(),[["text","Hidden entry","1","0"],["text","Meeting room 204","1","1"]].map(|r|r.map(str::to_owned).to_vec()).to_vec());
+        let body=(1..=90).map(|n|format!("Project update {n}")).collect::<Vec<_>>().join("\n");
+        let stamp=core::now().to_string();
+        let reminder=(core::now()+60_000*25).to_string();
+        data.insert("notes".into(),vec![["demo","Weekly review",&body,"0",&stamp,&reminder,&stamp].map(str::to_owned).to_vec()]);
+        let h=create_window_with_records(&folder,true,&[],Some(data));
+        with_ui(|u|u.sample_agenda());
+        let dashboard=GetDlgItem(h,4103);
+        let item=|id|GetDlgItem(dashboard,id);
+        let capture=|name|{
+            if let Some(dir)=env::var_os("BUDDY_UI_CAPTURE_DIR"){save(Path::new(&dir),name,&render(h,island::frame().body));}
+        };
+        capture("home-overview");
+        assert!(ui::window_text(item(4113),512).contains("Project wiki"));
+        let pinned=ui::window_text(item(4116),512);
+        assert!(pinned.contains("Meeting room 204")&&!pinned.contains("Hidden entry"),"{pinned}");
+        let editor=GetDlgItem(h,inline_images::HOME_BODY as _);
+        assert!(!editor.is_null());
+        let focus=GetFocus();
+        assert_ne!(focus,editor);
+        let pos=||{
+            let mut p=POINT::default();
+            SendMessageW(editor,EM_GETSCROLLPOS,0,&mut p as *mut _ as _);p.y
+        };
+        let at=|hwnd,x,y|{
+            let mut p=POINT{x,y};ClientToScreen(hwnd,&mut p);
+            (p.x as isize&65535)|((p.y as isize)<<16)
+        };
+        let pt=at(editor,25,25);
+        let down=(-120i16 as u16 as usize)<<16;
+        let mut msg=MSG{hwnd:h,message:WM_MOUSEWHEEL,wParam:down,lParam:pt,..Default::default()};
+        chrome::scroll::route_wheel(&mut msg);
+        assert_eq!(msg.hwnd,editor);
+        if IsDialogMessageW(h,&msg)==0{DispatchMessageW(&msg);}
+        let first=pos();
+        SendMessageW(h,WM_MOUSEWHEEL,down,at(editor,-4,16));
+        let second=pos();
+        SendMessageW(editor,WM_MOUSEWHEEL,(-30i16 as u16 as usize)<<16,pt);
+        let third=pos();
+        println!("Unfocused note scroll positions: queued {first}, card padding {second}, partial wheel {third}");
+        with_ui(|u|u.layout());
+        let after=pos();
+        let current=GetFocus();
+        let wheel_msg=|delta:i16,x,y|{
+            let mut m=MSG{hwnd:h,message:WM_MOUSEWHEEL,wParam:(delta as u16 as usize)<<16,lParam:at(dashboard,x,y),..Default::default()};
+            chrome::scroll::route_wheel(&mut m);
+            assert_eq!(m.hwnd,dashboard);
+            DispatchMessageW(&m);
+        };
+        for _ in 0..12{wheel_msg(-120,32,16);}
+        assert_eq!(pos(),third,"scrolling the cards must leave the note alone");
+        capture("home-more");
+        SendMessageW(editor,WM_MOUSEWHEEL,120<<16,pt);
+        assert!(pos()<third);
+        let click=|target|{SendMessageW(target,BM_CLICK,0,0);};
+        click(GetDlgItem(h,4100));
+        assert!(ui::window_text(item(4110),128).contains("calendar, on"));
+        click(item(4112));
+        assert!(ui::window_text(item(4110),128).contains("Quick Access, on"));
+        click(item(4116));
+        assert!(ui::window_text(item(4116),128).contains("clipboard, off"));
+        capture("home-customize");
+        click(GetDlgItem(h,4101));
+        assert!(ui::window_text(item(4110),128).contains("calendar"));
+        assert_eq!(ui::window_text(item(4116),512),pinned);
+        with_ui(|u|{
+            core::set(u,"theme","light");u.apply_appearance();
+            core::set(u,"homeLayout","hidden|agenda,quick,pinned,reminders,timers,clock");
+            u.layout();
+        });
+        assert_eq!(GetWindowLongW(editor,GWL_STYLE)as u32 & WS_VISIBLE,0);
+        capture("home-grid");
+        let config=read_ui(|u|core::setting(u,"homeLayout","").to_owned()).unwrap();
+        click(GetDlgItem(h,4100));
+        click(item(4110));
+        with_ui(|u|u.read_error=Some("Read-only test profile".into()));
+        click(GetDlgItem(h,4100));
+        assert_eq!(read_ui(|u|core::setting(u,"homeLayout","").to_owned()),Some(config));
+        with_ui(|u|{u.read_error=None;});
+        click(GetDlgItem(h,4101));
+        with_ui(|u|{
+            core::set(u,"homeLayout","right|reminders,clock,-pinned,-agenda,-quick,-timers");
+            core::set(u,"theme","dark");u.apply_appearance();u.layout();
+        });
+        let mut note_bounds=RECT::default();let mut cards=RECT::default();
+        GetWindowRect(editor,&mut note_bounds);GetWindowRect(dashboard,&mut cards);
+        assert!(note_bounds.left>cards.right,"Notes moved to the right of the cards");
+        let initial=pos();
+        let mut footer=MSG{hwnd:dashboard,message:WM_MOUSEWHEEL,wParam:down,
+            lParam:at(GetDlgItem(h,ui::ACTION as i32),5,5),..Default::default()};
+        chrome::scroll::route_wheel(&mut footer);
+        assert_eq!(footer.hwnd,editor);
+        DispatchMessageW(&footer);
+        assert!(pos()>initial);
+        let offset=pos();
+        let mut other=MSG{hwnd:editor,message:WM_MOUSEWHEEL,wParam:down,lParam:at(dashboard,15,15),..Default::default()};
+        chrome::scroll::route_wheel(&mut other);
+        assert_eq!(other.hwnd,dashboard,"a card pane that fits must still keep wheel input off the note");
+        DispatchMessageW(&other);
+        assert_eq!(offset,pos());
+        close_app(h);
+        assert!(first>0 && second>first && third>second);
+        assert_eq!(after,third);
+        assert_eq!(current,focus);
+    });
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+#[ignore="Week viewport on a private Windows desktop"]
+fn week_start(){
+    let folder=env::temp_dir().join(format!("Buddy-week-{}-{}",std::process::id(),core::now()));
+    fs::create_dir_all(&folder).unwrap();
+    workspace::with_private_test_desktop(||unsafe{
+        let h=create_window(&folder,true,&[]);
+        with_ui(|u|{
+            core::set(u,"calendar","on");u.reorder_navigation();
+            core::set(u,"calendarView","Week");
+            u.navigate("calendar");
+            u.sample_agenda();
+        });
+        let list=GetDlgItem(h,ui::LIST as i32);
+        let top=||SendMessageW(list,LB_GETTOPINDEX,0,0);
+        let click=|id|{SendMessageW(GetDlgItem(h,id),BM_CLICK,0,0);};
+        let shot=|name|{
+            if let Some(dir)=env::var_os("BUDDY_UI_CAPTURE_DIR"){save(Path::new(&dir),name,&render(h,island::frame().body));}
+        };
+        let initial=top();
+        println!("First visible row {initial}, row count {}",SendMessageW(list,LB_GETCOUNT,0,0));
+        shot("week-today");
+        SendMessageW(list,WM_VSCROLL,SB_LINEUP as _,0);
+        let earlier=top();
+        with_ui(|u|{u.show_calendar(false);u.layout();});
+        let refreshed=top();
+        shot("week-earlier");
+        click(3981);
+        let today=top();
+        click(3980);
+        let monday=top();
+        click(3982);
+        let again=top();
+        with_ui(|u|{u.navigate("home");u.navigate("calendar");});
+        let reopened=top();
+        with_ui(|u|u.sample_week(6,0));
+        let sunday=top();
+        let mut point=POINT{x:60,y:170};
+        ClientToScreen(list,&mut point);
+        let mut wheel=MSG{hwnd:h,message:WM_MOUSEWHEEL,wParam:120<<16,
+            lParam:(point.x as isize&65535)|((point.y as isize)<<16),..Default::default()};
+        chrome::scroll::route_wheel(&mut wheel);
+        DispatchMessageW(&wheel);
+        let scrolled=top();
+        with_ui(|u|u.sample_week(0,0));
+        let empty_monday=top();
+        with_ui(|u|u.sample_week(2,20));
+        let busy=top();
+        SendMessageW(list,LB_SETTOPINDEX,8,0);
+        with_ui(|u|{u.show_calendar(false);u.layout();});
+        let kept=top();
+        close_app(h);
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!((initial,earlier,refreshed,today,monday,again,reopened),(3,2,2,3,0,3,3));
+        assert_eq!(sunday,7,"empty Sunday still starts at the top");
+        assert_eq!(wheel.hwnd,list);
+        assert!(scrolled<sunday,"scroll back even with only one row remaining");
+        assert_eq!((empty_monday,busy,kept),(0,3,8));
+    });
 }

@@ -120,22 +120,16 @@ impl Ui {
         Ok(())
     }
     fn media_visible(&self)->bool {self.page=="home" && activity::has_media_session()}
-    pub(super) fn panel_width(&self,w:i32)->i32 {if self.media_visible(){(w-self.px(10))*57/100}else{w}}
-
-    fn home_note_panel(&self,body:RECT)->RECT {
-        let left=body.left+self.px(30);
-        let top=body.top+self.px(88)+self.px(2);
-        let width=self.panel_width(body.right-body.left-self.px(60));
-        rect(left,top,width,body.bottom-self.px(17)-top)
-    }
+    pub(super) fn panel_width(&self,w:i32)->i32 {if self.media_visible(){(w-self.px(10))*69/100}else{w}}
 
     pub(crate) fn home_wheel_target(&self,root:Handle,mut point:windows_sys::Win32::Foundation::POINT)->Option<Handle> {
         if root!=self.hwnd.0 || self.page!="home" || !self.expanded || crate::island::frame().animating{return None}
+        if let Some(pane)=self.dashboard_wheel_target(point){return Some(pane)}
         let editor=self.home_note_view()?.editor;
         unsafe {
             if GetWindowLongW(editor,GWL_STYLE) as u32 & WS_VISIBLE==0{return None}
             ScreenToClient(root,&mut point);
-            (PtInRect(&self.home_note_panel(self.body()),point)!=0).then_some(editor)
+            (PtInRect(&self.home_note_rect(self.body())?,point)!=0).then_some(editor)
         }
     }
 
@@ -202,8 +196,8 @@ impl Ui {
                 }
             }
             ACTION if self.page=="home"=>{
-                if let Some(id)=self.home_record().map(|r|r[0].clone()){self.active_note=Some(id);}
-                self.navigate("notes");
+                if let Some(id)=self.home_record().map(|r|r[0].clone()){self.open_home_note(id);}
+                else{self.navigate("notes");}
             }
             _=>return false
         }
@@ -348,16 +342,21 @@ impl Ui {
         if widgets_visible{self.widgets_page().layout(self,true,widget_bounds);}
         else if let Some(widgets)=self.widgets_page.get(){widgets.layout(self,false,widget_bounds);}
         self.layout_home_media(home || (open && self.page=="media"),widget_bounds);
-        let panel_width=self.panel_width(inner);let note_w=panel_width-p(20);
-        place(self.home_pick,home,left+p(10),top+p(12),note_w,p(27));
-        let selected_home=self.home_record().is_some();
-        let (x,y,bw,bh)=if selected_home {(left+p(10),top+p(48),note_w,main_h-p(58))}
-            else{(left+(panel_width-p(101))/2,(top+p(39)+bottom-p(28))/2-p(2),p(101),p(28))};
+        self.layout_dashboard(home,content);
+        let note_rect=if home{self.home_note_rect(content)}else{None};
+        let show_note=note_rect.is_some();
+        let card=note_rect.unwrap_or_default();
+        let note_w=card.right-card.left-p(20);
+        let note_left=card.left-content.left+p(10);
+        place(self.home_pick,show_note,note_left,top+p(12),note_w-p(100),p(27));
+        let selected_home=show_note&&self.home_record().is_some();
+        let (x,y,bw,bh)=if selected_home {(note_left,top+p(48),note_w,main_h-p(58))}
+            else{(note_left+(note_w-p(101))/2,(top+p(39)+bottom-p(28))/2-p(2),p(101),p(28))};
         let image_area=rect(content.left+x,content.top+y,bw,(bh-p(28)).max(1));
-        let rich_home=self.layout_home_note(if home{self.home_record()}else{None},image_area);
+        let rich_home=self.layout_home_note(if show_note{self.home_record()}else{None},image_area);
         let textbox=|ctrl,on,x,y,w,h|{let n=p(3);place(ctrl,on,x+n,y+n,w-2*n,h-2*n);};
         if !notes{
-            place(self.buttons[0],home||utility,if home{x}else{left},if rich_home{y+bh-p(25)}else if home{y}else{bottom-p(28)},if home{bw}else{(inner-p(56))/4-p(4)},if rich_home{p(25)}else if home{bh}else{p(29)});
+            place(self.buttons[0],show_note||utility,if home{x}else{left},if rich_home{y+bh-p(25)}else if home{y}else{bottom-p(28)},if home{bw}else{(inner-p(56))/4-p(4)},if rich_home{p(25)}else if home{bh}else{p(29)});
             for i in 1..PRIMARY {
                 {place(self.buttons[i],utility && self.actions.len()>i,left+i as i32*((inner-p(56))/4),bottom-p(28),(inner-p(56))/4-p(4),p(28));}
             }
@@ -402,7 +401,7 @@ impl Ui {
                 focus_order.extend(self.header.iter().copied());
                 focus_order.extend(navigation.iter().map(|&(h,_)|h).filter(|&h|h!=self.collapse));
                 match self.page {
-                    "home"=>{focus_order.push(self.home_pick);if let Some(view)=self.home_note_view(){focus_order.push(view.editor);}focus_order.push(self.buttons[0]);focus_order.extend(self.home_media_tabs());}
+                    "home"=>{focus_order.push(self.home_pick);if let Some(view)=self.home_note_view(){focus_order.push(view.editor);}focus_order.push(self.buttons[0]);focus_order.extend(self.dashboard_tabs());focus_order.extend(self.home_media_tabs());}
                     "calendar"=>{focus_order.extend(self.calendar_controls().iter().copied());focus_order.push(self.list);}
                     "media"=>focus_order.extend(self.home_media_tabs()),
                     "notes"=>{focus_order.extend(self.note_tab_stops());}
@@ -540,7 +539,10 @@ impl Ui {
         fill(dc,box_at(p(30),p(46),inner,p(1).max(1)),edge);
         if self.page=="widgets" {if let Some(widgets)=self.widgets_page.get(){widgets.paint(self,dc,box_at(p(30),top,inner,bottom-top));}}
         else if self.page=="home" {
-            panel(dc,self.home_note_panel(r),p(10),field,edge);
+            if let Some(card)=self.home_note_rect(r){panel(dc,card,p(10),field,edge);}
+            else if !self.editing_home(){
+                text(dc,box_at(p(32),top,p(210),p(30)),"At a glance",self.fonts[4],self.appearance.2,LEFT);
+            }
             self.paint_home_media(dc,box_at(p(30),top,inner,bottom-top));
         } else if self.page=="media" { self.paint_home_media(dc,box_at(p(30),top,inner,bottom-top)); }
         else if self.page=="calendar"{self.paint_calendar(dc,box_at(p(30),top,inner,bottom-top));}
@@ -563,7 +565,7 @@ impl Ui {
     pub(crate) fn draw_item(&self,lp:isize)->bool{
         if lp==0{return false}
         let di=unsafe{&*(lp as *const DRAWITEMSTRUCT)};
-        if self.draw_home_media(di) || self.draw_note_item(di) || self.draw_editor_button(di) || self.draw_preference_item(di) || self.draw_device_item(di){return true}
+        if self.draw_dashboard(di) || self.draw_home_media(di) || self.draw_note_item(di) || self.draw_editor_button(di) || self.draw_preference_item(di) || self.draw_device_item(di){return true}
         if self.widgets_page.get().is_some_and(|widgets|widgets.draw(self,di)){return true}
         let (bg,field,ink,accent)=self.appearance;
         let id=di.CtlID as u16;let r=di.rcItem;let dc=di.hDC;let p=|n|self.px(n);

@@ -382,11 +382,19 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         },
         side_widgets::MESSAGE=>{with_ui(|u|side_widgets::command(u,wp));0},
         shell::COMMIT_PAGE=>{with_ui(shell::finish_navigation);0},
-        ui::calendar::READY=>{with_ui(|u|u.calendar_tick());0},
+        ui::calendar::READY=>{with_ui(|u|{u.calendar_tick();u.refresh_dashboard();});0},
         ui::CAMERA_OPTIONS_READY=>{with_ui(|u|u.finish_input_picker());0},
         workspace::markup::CLOSE=>{with_ui(|u|workspace::markup::close(u,wp as HWND));0},
         workspace::MARKUP_CHANGED=>{with_ui(|u|{u.refresh_clipboard_images();side_widgets::refresh_clipboard_image(u);});0},
         devices::OCR_DONE=>{with_ui(devices::finish_scan);0},
+        // Wheel messages sent straight to the window bypass the queue's
+        // pointer routing (notably on the blank padding around a Home note).
+        WM_MOUSEWHEEL if wp&0x000c==0=>{
+            let point=POINT{x:lp as i16 as i32,y:(lp>>16)as i16 as i32};
+            if let Some(target)=read_ui(|u|u.home_wheel_target(hwnd,point)).flatten(){
+                SendMessageW(target,msg,wp,lp)
+            }else{DefWindowProcW(hwnd,msg,wp,lp)}
+        }
         WM_HSCROLL=>{with_ui(|u|{
             if !u.scale_scroll(lp as _,wp as u16){u.home_seek_scroll(lp as _,wp as u16);}
         });0},
@@ -402,7 +410,7 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
                 1=>{shell::visibility(u,true);if !u.paused && !u.locked{
                     core::tick(u);u.calendar_tick();u.finish_input_picker();devices::finish_scan(u);activity::tick(u);
                     if !u.isolated{workspace::tick(u);}
-                    shell::model_tick(u);
+                    u.refresh_dashboard();shell::model_tick(u);
                 }},
                 2=>shell::visibility(u,false),_=>{}
             });
@@ -548,7 +556,7 @@ fn run()->Result<(),String>{unsafe{
             if msg.wParam==VK_TAB as usize && island::frame().animating && !motion_tools_masked(){
                 with_ui(|u|if u.expanded{u.prepare_motion_tools();});
             }
-            if msg.wParam==VK_ESCAPE as usize{with_ui(|u|{if !u.editor_escape(){shell::expand(u,false)}});continue}
+            if msg.wParam==VK_ESCAPE as usize{with_ui(|u|{if !u.cancel_home_edit() && !u.quick_escape() && !u.editor_escape(){shell::expand(u,false)}});continue}
             let frame=island::frame();
             if !frame.expanded && msg.hwnd==hwnd{
                 if msg.wParam==VK_RETURN as usize || msg.wParam==VK_SPACE as usize{

@@ -110,12 +110,20 @@ pub(super) fn copy_path_item(hwnd:HWND,path:&Path)->Result<(),String>{
 }
 pub(super) fn choose_files(hwnd:HWND,save:bool,apps:bool)->Result<Vec<PathBuf>,String>{ unsafe {
     let mut buf=vec![0u16;32768];
-    let filter=wide(if save {"PNG image\0*.png\0"}else if apps {"Applications\0*.exe\0"}else {"All files\0*.*\0"});
+    let filter=wide(if save {"PNG image\0*.png\0"}else if apps {"Applications and shortcuts\0*.exe;*.lnk\0Applications\0*.exe\0"}else {"All files\0*.*\0"});
+    // The native picker resolves shell links. Quick Access still requires
+    // the returned destination to be an existing Windows executable.
+    let programs=if apps{known_folder(&FOLDERID_CommonPrograms).map(wide)}else{None};
+    let title=wide("Choose an application");
     let ext=wide("png");
     let mut dlg=OPENFILENAMEW::default();
     dlg.lStructSize=std::mem::size_of::<OPENFILENAMEW>() as u32;dlg.hwndOwner=hwnd;
     dlg.lpstrFile=buf.as_mut_ptr();dlg.nMaxFile=buf.len() as u32;dlg.lpstrFilter=filter.as_ptr();dlg.nFilterIndex=1;
     dlg.Flags=OFN_EXPLORER|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|if save{OFN_OVERWRITEPROMPT}else if apps{OFN_FILEMUSTEXIST}else{OFN_FILEMUSTEXIST|OFN_ALLOWMULTISELECT};
+    if apps{
+        dlg.lpstrTitle=title.as_ptr();
+        if let Some(dir)=&programs{dlg.lpstrInitialDir=dir.as_ptr();}
+    }
     if save{dlg.lpstrDefExt=ext.as_ptr();}
     let ok=if save{GetSaveFileNameW(&mut dlg)}else{GetOpenFileNameW(&mut dlg)};
     if ok==0 {return if CommDlgExtendedError()==0{Ok(vec![])}else{Err("Windows could not open the file picker.".into())};}
@@ -133,9 +141,10 @@ pub(super) fn choose_folder(hwnd:HWND)->Option<PathBuf>{unsafe{
     CoTaskMemFree(item.cast());
     (ok!=0).then(||PathBuf::from(OsString::from_wide(&buf[..buf.iter().position(|&x|x==0).unwrap_or(0)])))
 }}
-pub(super) fn downloads()->Option<PathBuf>{unsafe{
+pub(super) fn downloads()->Option<PathBuf>{known_folder(&FOLDERID_Downloads)}
+fn known_folder(id:&windows_sys::core::GUID)->Option<PathBuf>{unsafe{
     let mut p=null_mut();
-    if SHGetKnownFolderPath(&FOLDERID_Downloads,0,null_mut(),&mut p)<0||p.is_null(){return None;}
+    if SHGetKnownFolderPath(id,0,null_mut(),&mut p)<0||p.is_null(){return None;}
     let mut n=0;while n<32768&&*p.add(n)!=0{n+=1;}
     let path=PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(p,n)));CoTaskMemFree(p.cast());Some(path)
 }}

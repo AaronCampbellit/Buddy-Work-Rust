@@ -4,29 +4,53 @@
 
 Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the tray icon and choose **Workspaces** to open a page.
 
-**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.62 release notes and checksums][release]
+**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.63 release notes and checksums][release]
 
 Quit Buddy before running `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`.
 
 [Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
 
-## Changes in beta.62
+## Changes in beta.63
+
+- **Home** now has optional cards for your calendar, shortcuts, reminders, pinned clipboard items, timers, and clock. You can scroll a note without clicking first. The preview uses the same dark-theme text colors as Notes.
+- **Quick Access** has separate app and link editors with previews. Drag cards to reorder them, or move a focused card with **Ctrl+Left** or **Ctrl+Right**.
+- **Calendar** accepts independent fiscal start and end dates, including the year. Week numbers appear in all three views. The current week opens on today, with earlier days available above it.
+
+### Calendar and screenshot options
 
 Choose **Settings → General → Default calendar view** to open Calendar in **Week**, **Month**, or **Year**. Month is the initial setting. Changing views inside Calendar leaves that preference alone. Week uses thin lines between days to keep each day's meetings together.
 
 After an image copy, Buddy checks for a banner covering the island and briefly brings the island forward if needed. You can keep typing in the active app. **Ctrl+Alt+Space** also opens Buddy if a Windows overlay blocks the pointer.
 
+## Customize Home
+
+Select **Customize** beside the Home note. Choose which cards to show and use the arrows to move them earlier or later in reading order. Move Notes to the left or right, or hide it for a two-column view. Select **Save** to keep the layout or **Cancel** to discard changes. You can also turn off every card and use the full width for Notes.
+
+- Hover over a note to scroll it without clicking. The cards scroll separately.
+- **Quick Access** opens your shortcuts in shelf order. **Reminders** opens the selected note.
+- **Pinned clipboard** is off by default. Turn it on to preview pinned items and select one to copy. Unpinned history stays off Home.
+- **Today’s calendar** shows the next or ongoing appointment when Classic Outlook is enabled. Choose the card to open today's agenda. **Clock** shows the local time, date and week number.
+- **Timers** shows the current focus or break countdown and stopwatch. Select it for timer controls.
+
 ## Calendar
 
 Open Classic Outlook and sign in, then turn on **Settings → General → Classic Outlook calendar**. Calendar starts off. Buddy reads your default calendar locally. Returning to the tab reuses the last five minutes of calendar data in memory. Choose **Refresh** for changes, or switch Calendar off to clear the data.
 
-- **Week** lists Monday through Sunday vertically. Each day shows its events, including events that span several days. A line through a meeting means it has ended today.
+- **Week** opens with today at the top. Scroll up for earlier days or choose **Today** to return. Other weeks start on Monday. Each day shows its events, including events that span several days. A line through a meeting means it has ended today.
 - **Month** marks days with events. Select a date to see its agenda on the right.
 - **Year** shows the dates of all twelve months. Click a date to open that day's agenda in Month. The year grid works without loading a year of Outlook appointments.
 
 Use the arrows to change periods or **Today** to return to the current date. Select an event to read its details on the right. **Open link** lists meeting links. Choose **Back** to return to the agenda.
 
-Under **Settings → General**, enter **Fiscal year start** or **Fiscal year end** in MM-DD format. The other date adjusts automatically. For example, entering `07-01` makes Year run from July through June. The fiscal year label uses the year it ends in. When the year starts mid-month, Year keeps January through December together and marks both boundaries. Clear either setting to switch fiscal dates off.
+### Fiscal dates and week numbers
+
+In **Settings → General**, set **Fiscal year start** and **Fiscal year end** separately. Both dates include the year and both are part of the range. To turn off fiscal numbering, uncheck either date in its picker. If an earlier version saved only the month and day, enter the full dates to enable fiscal weeks.
+
+Week 1 begins on the first included date. Each Monday starts the next week. For example, October 26, 2026 through October 31, 2027 gives FY 2027 a total of 53 weeks. December 23 falls in Week 9, and January 1 falls in Week 10.
+
+**Week** shows the number above the agenda. **Month** and **Year** show a **WK** column. With fiscal dates set, rows outside the range have no fiscal number. Without fiscal dates, Buddy shows ISO week numbers.
+
+For a range of 52 or 53 full Monday–Sunday weeks, **Year** groups the periods into four columns, one per quarter. The periods follow a 4–4–5 week pattern, with an extra week in the first period of a 53-week year. Choose **Calendar year** to switch back to regular months.
 
 ## What changed in beta.60
 
@@ -99,6 +123,10 @@ The **Workspaces** menu follows Buddy’s appearance. Use the arrow keys to brow
 | **[Rewrite](#image-markup-ocr-and-rewrite) and [diagnostics](#settings-and-diagnostics)** | Send selected text to a separately installed Codex CLI for an optional rewrite. Capture a local performance report or check GitHub for a newer Buddy release. |
 
 ## File shelf and Downloads
+
+In **Quick Access**, choose **+ App** to browse for a Windows application, drop an .exe into the editor, or paste its path. Choose **+ Link** to type or paste a website address. Buddy suggests a name and adds HTTPS to bare domains. Check the preview, give it a custom name if you like, then choose **Pin app** or **Pin link**.
+
+Drag any card onto another to change its position. You can also focus a card and press **Ctrl+Left** or **Ctrl+Right**, or open **…** for move options. When you filter or search the shelf, moving a card leaves hidden items in place. Use **… → Edit shortcut** to rename an app or link or change its destination.
 
 Filter the shelf to **Files** to see linked originals and saved copies. **Downloads** shows recent files with their sizes and actions to open them or reveal them in Explorer. Choosing **Delete saved copy** moves the Buddy-managed copy to the Windows Recycle Bin.
 
@@ -259,9 +287,9 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.62/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.62/Buddy-Portable-x64.zip
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.63/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.63/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.62
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.63
 
 [pages-video]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Workspaces.mp4

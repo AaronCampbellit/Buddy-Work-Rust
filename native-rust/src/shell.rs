@@ -745,6 +745,29 @@ pub fn choice(ui:&Ui,title:&str,caption:&str,items:&[String])->Option<usize>{
         usize::try_from(index).ok().filter(|n|*n<items.len()).ok_or_else(||"Select an attached image.".into())
     })
 }
+pub fn fiscal_date(ui:&Ui,title:&str,caption:&str,old:&str)->Option<String>{
+    use windows_sys::Win32::UI::Controls::*;
+    dialog(ui,title,caption,|owner,style|unsafe{
+        let init=INITCOMMONCONTROLSEX{dwSize:std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,dwICC:ICC_DATE_CLASSES};
+        InitCommonControlsEx(&init);
+        let picker=CreateWindowExW(WS_EX_CLIENTEDGE,DATETIMEPICK_CLASSW,null(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|DTS_SHOWNONE as u32,
+            style.px(12),style.px(36),style.px(360),style.px(28),owner,10usize as _,null_mut(),null());
+        SendMessageW(picker,DTM_SETFORMATW,0,wide("yyyy-MM-dd").as_ptr() as _);
+        if let Some((year,month,day))=crate::ui::calendar::picker_date(old){
+            let date=SYSTEMTIME{wYear:year,wMonth:month,wDay:day,..Default::default()};
+            SendMessageW(picker,DTM_SETSYSTEMTIME,GDT_VALID as _,&date as *const _ as _);
+        }else{
+            SendMessageW(picker,DTM_SETSYSTEMTIME,GDT_NONE as _,0);
+        }
+        picker
+    },|picker|unsafe{
+        let mut date=SYSTEMTIME::default();
+        let state=SendMessageW(picker,DTM_GETSYSTEMTIME,0,&mut date as *mut _ as _);
+        if state==GDT_NONE as isize{return Ok(String::new())}
+        if state!=GDT_VALID as isize{return Err("Choose a valid date.".into())}
+        Ok(format!("{:04}-{:02}-{:02}",date.wYear,date.wMonth,date.wDay))
+    })
+}
 pub fn schedule_reminder(ui:&Ui)->Option<u64>{
     use windows_sys::Win32::{UI::Controls::*,System::Time::*};
     dialog(ui,"Schedule reminder","Date and time on this computer",|owner,style|unsafe{

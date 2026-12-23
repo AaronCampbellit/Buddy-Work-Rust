@@ -3,8 +3,8 @@
 mod date;
 use date::{Date,WEEKDAYS};
 mod fiscal;
-use fiscal::Fiscal;
-pub(crate) use fiscal::fiscal_dates;
+use fiscal::{Fiscal,Period};
+pub(crate) use fiscal::{picker_date,validate_date};
 pub(crate) const READY:u32=WM_APP+86;
 use super::*;
 use crate::chrome::{self,Icon,rect};
@@ -16,9 +16,10 @@ const DETAILS:u16=3986;
 const WEEK:u16=3987;
 const MONTH:u16=3988;
 const YEAR:u16=3989;
+const YEAR_MODE:u16=3990;
 const CELL:u16=4000;
 const END:u16=CELL+42;
-const TITLES:[&str;10]=["Previous","Today","Next","Refresh","Back","Open link","","Week","Month","Year"];
+const TITLES:[&str;11]=["Previous","Today","Next","Refresh","Back","Open link","","Week","Month","Year","Fiscal year"];
 
 #[derive(serde::Deserialize)]
 struct Event {id:String,first:i32,last:i32,ends:u64,subject:String,when:String,location:String,body:Option<String>}
@@ -103,9 +104,14 @@ pub(super) struct Calendar {
     day:Date,
     view:View,
     fiscal:Option<Fiscal>,
+    fiscal_grid:bool,
     grid:Option<Date>,
     schedule:Schedule,
     rows:Vec<Row>,
+    // Applied once, after the native list has its final size and row height.
+    week_top:std::cell::Cell<Option<usize>>,
+    #[cfg(test)]
+    sample_today:Option<Date>,
     detail:Option<usize>,
     error:Option<String>,
     pending:Option<Request>,
@@ -115,15 +121,33 @@ pub(super) struct Calendar {
 }
 const TTL:Duration=Duration::from_secs(300);
 impl Calendar{
+    fn today(&self)->Date{
+        #[cfg(test)]
+        if let Some(today)=self.sample_today{return today}
+        Date::default()
+    }
+    fn current_week_start(&self)->usize{
+        let today=self.today();
+        self.rows.iter().position(|r|r.day==today).unwrap_or(0)
+    }
     fn event(&self)->Option<&Event>{self.schedule.events.get(self.detail?)}
+    fn year_range(&self)->Option<Fiscal>{
+        self.fiscal.filter(|f|self.view==View::Year && self.fiscal_grid && f.has_year_grid())
+    }
+    fn period(&self,i:usize)->Period{
+        if let Some(f)=self.year_range(){return f.period(i)}
+        Period::civil(Date{year:self.day.year,month:i as i32+1,day:1})
+    }
+    fn row_week(&self,monday:Date)->Option<i32>{
+        match self.fiscal{Some(f)=>f.row_week(monday),None=>Some(monday.iso_week())}
+    }
     fn cell(&self,i:usize)->Date{
         match self.view{
             View::Year=>{
-                // A mid-month boundary splits one month into two pieces.
-                // Keep all twelve civil months visible in that case.
-                let base=self.fiscal.filter(|f|f.start(self.day).day==1).map(|f|f.start(self.day))
-                    .unwrap_or(Date{year:self.day.year,month:1,day:1});
-                Date{day:self.day.day,..base}.months(i as i32)
+                let period=self.period(i);
+                if period.contains(self.day){return self.day}
+                let day=Date{day:self.day.day.min(period.month.length()),..period.month};
+                if period.contains(day){day}else{period.month}
             }
             View::Week=>self.day.monday().days(i as i32),
             View::Month=>self.day.grid_start().days(i as i32),
@@ -132,7 +156,7 @@ impl Calendar{
     fn title(&self)->String{
         let d=self.day;
         match self.view{
-            View::Year if self.cell(0).year!=self.cell(11).year=>format!("{} – {}",self.cell(0).year,self.cell(11).year),
+            View::Year if self.year_range().is_some()=>format!("Fiscal {}",self.year_range().unwrap().end.year),
             View::Year=>d.year.to_string(),
             View::Month=>format!("{} {}",d.name(),d.year),
             View::Week=>{
@@ -179,7 +203,7 @@ impl Ui{
         self.calendar=Calendar{controls,..Default::default()};
     }
     fn request(&self,start:Date,one_day:bool)->Request{
-        let selected=self.calendar.day;
+        let selected=if self.page=="home"{Date::default()}else{self.calendar.day};
         let (tx,receiver)=mpsc::channel();
         let (cancel,signal)=mpsc::channel();
         if self.isolated{let _=tx.send(Err("Outlook is disabled in isolated profiles.".into()));}
@@ -201,10 +225,13 @@ impl Ui{
                 "Year"=>View::Year,
                 _=>View::Month,
             };
+            if self.calendar.view==View::Week{self.calendar.day=self.calendar.today();}
+            self.calendar.rows.clear();
             self.calendar.detail=None;
             self.calendar.description=None;
         }
         self.calendar.fiscal=Fiscal::new(core::setting(self,"fiscalStart",""),core::setting(self,"fiscalEnd",""));
+        if opening{self.calendar.fiscal_grid=self.calendar.fiscal.is_some_and(|f|f.contains(self.calendar.day));}
         self.ensure_schedule(false);
     }
     fn ensure_schedule(&mut self,force:bool){
@@ -230,9 +257,56 @@ impl Ui{
             self.calendar.description=Some(self.request(self.calendar.day,true));
         }
     }
+    pub(super) fn today_week(&self)->String{
+        let today=Date::default();
+        match Fiscal::new(core::setting(self,"fiscalStart",""),core::setting(self,"fiscalEnd","")).and_then(|fy|fy.week(today)){
+            Some(week)=>format!("Fiscal week {week}"),
+            None=>format!("Week {}",today.iso_week()),
+        }
+    }
+    pub(super) fn today_summary(&self)->String{
+        if !self.calendar_enabled(){return "Enable Classic Outlook in Settings".into()}
+        let (today,now)=Date::now();
+        let c=&self.calendar;
+        if c.updated.is_none() || !c.grid.is_some_and(|g|g.key()<=today.key() && today.key()<g.days(42).key()){
+            return if c.error.is_some(){"Outlook unavailable · Open calendar"}else{"Loading today’s events…"}.into()
+        }
+        c.schedule.events.iter().find(|e|e.on(today)&&e.ends>now)
+            .map(|e|format!("{}  ·  {}",e.when,e.subject)).unwrap_or_else(||"No more events today".into())
+    }
+    pub(super) fn open_today(&mut self){
+        if !self.calendar_enabled(){self.navigate("settings");return}
+        self.calendar.day=Date::default();
+        self.navigate("calendar");
+        if self.calendar.view==View::Year{
+            self.calendar.view=View::Month;
+            self.ensure_schedule(false);
+            crate::shell::position(self);
+            self.layout();
+        }
+    }
     pub(crate) fn calendar_tick(&mut self){
         if self.locked{return}
         let visible=self.page=="calendar";
+        let home=self.home_agenda_enabled();
+        if home {
+            let today=Date::default();
+            let c=&self.calendar;
+            let covers=c.grid.is_some_and(|start|start.key()<=today.key() && today.key()<start.days(42).key());
+            if !covers || (c.pending.is_none() && c.error.is_none() && c.updated.is_none_or(|t|t.elapsed()>=TTL)){
+                // Refresh the schedule without changing the selected Calendar date.
+                if !covers{
+                    self.calendar.schedule=Schedule::default();
+                    self.calendar.updated=None;
+                    self.calendar.description=None;
+                    self.calendar.detail=None;
+                    self.calendar.error=None;
+                }
+                let start=if covers{self.calendar.grid.unwrap()}else{today.grid_start()};
+                self.calendar.grid=Some(start);
+                self.calendar.pending=Some(self.request(start,false));
+            }
+        }
         let c=&mut self.calendar;
         if c.grid.is_none(){return}
         let mut dirty=false;
@@ -270,7 +344,7 @@ impl Ui{
         }
         let expired=c.updated.is_some_and(|t|t.elapsed()>=TTL);
         if !visible{
-            if expired && c.pending.is_none(){self.clear_calendar();}
+            if !home && expired && c.pending.is_none(){self.clear_calendar();}
             return
         }
         if dirty{
@@ -297,7 +371,23 @@ impl Ui{
     }
     fn day_rows(&mut self){
         let c=&mut self.calendar;
+        // Preserve a manually scrolled day and its offset through asynchronous
+        // refreshes, including insertions earlier in the week.
+        let previous=if c.view==View::Week && !c.rows.is_empty(){
+            let top=c.week_top.get().unwrap_or_else(||unsafe{SendMessageW(self.list,LB_GETTOPINDEX,0,0).max(0)as usize});
+            c.rows.get(top).map(|row|{
+                let first=c.rows.partition_point(|r|r.day.key()<row.day.key());
+                (row.day,top-first)
+            })
+        }else{None};
         c.rebuild();
+        c.week_top.set(if c.view==View::Week && !c.rows.is_empty(){
+            Some(previous.and_then(|(day,offset)|{
+                let start=c.rows.partition_point(|r|r.day.key()<day.key());
+                let end=c.rows.partition_point(|r|r.day.key()<=day.key());
+                (start<end).then(||(start+offset).min(end-1))
+            }).unwrap_or_else(||c.current_week_start()))
+        }else{None});
         let rows=c.rows.iter().map(|row|{
             let name=row.event.map(|i|{
                 let e=&c.schedule.events[i];
@@ -312,6 +402,7 @@ impl Ui{
     fn choose_day(&mut self,d:Date){
         if !(1602..=9998).contains(&d.year){return}
         self.calendar.day=d;
+        self.calendar.rows.clear();
         self.calendar.detail=None;
         self.calendar.description=None;
         self.ensure_schedule(false);
@@ -345,8 +436,21 @@ impl Ui{
         }else if code==BN_CLICKED as u16{
             let d=self.calendar.day;
             match id{
-                FIRST|3982=>self.choose_day(self.calendar.view.step(d,if id==FIRST{-1}else{1})),
-                3981=>self.choose_day(Date::default()),
+                FIRST|3982=>{
+                    let next=if let Some(f)=self.calendar.year_range(){
+                        if id==FIRST{f.start.days(-1)}else{f.end.days(1)}
+                    }else{self.calendar.view.step(d,if id==FIRST{-1}else{1})};
+                    self.calendar.fiscal_grid=false;
+                    self.choose_day(next);
+                }
+                3981=>{
+                    let today=self.calendar.today();
+                    self.calendar.fiscal_grid=self.calendar.fiscal.is_some_and(|f|f.contains(today));
+                    self.choose_day(today);
+                }
+                YEAR_MODE if self.calendar.view==View::Year=>{
+                    self.calendar.fiscal_grid=self.calendar.year_range().is_none();
+                }
                 3983=>self.ensure_schedule(true),
                 3984=>{self.calendar.detail=None;self.calendar.description=None;unsafe{SendMessageW(self.list,LB_SETCURSEL,usize::MAX,0);}}
                 3985=>{
@@ -359,12 +463,13 @@ impl Ui{
                 }
                 WEEK|MONTH|YEAR=>{
                     self.calendar.view=match id{WEEK=>View::Week,YEAR=>View::Year,_=>View::Month};
+                    self.calendar.fiscal_grid=self.calendar.fiscal.is_some_and(|f|f.contains(d));
                     self.choose_day(d);
                 }
                 CELL..END=>{
                     let mut next=self.calendar.cell((id-CELL)as usize);
                     if self.calendar.view==View::Year{
-                        next=self.clicked_date(next).unwrap_or(next);
+                        next=self.clicked_date(self.calendar.period((id-CELL) as usize)).unwrap_or(next);
                         self.calendar.view=View::Month;
                     }
                     self.choose_day(next);
@@ -392,11 +497,23 @@ fn calendar_links_are_explicit_web_targets(){
 }
 #[cfg(test)]
 impl Ui {
+    pub(crate) fn sample_week(&mut self,weekday:i32,extra:usize){
+        let c=&mut self.calendar;
+        let day=c.day.monday().days(weekday);
+        c.sample_today=Some(day);
+        for i in 0..extra{
+            c.schedule.events.push(Event{id:i.to_string(),first:day.key(),last:day.key(),ends:day.key()as u64*1000000+235959,
+                subject:format!("Meeting {i}"),when:"Afternoon".into(),location:String::new(),body:Some(String::new())});
+        }
+        self.choose_day(day);
+        self.layout();
+    }
     pub(crate) fn sample_agenda(&mut self){
         let c=&mut self.calendar;
         c.pending=None;
         c.error=None;
         c.day=Date{year:2026,month:12,day:22};
+        c.sample_today=Some(c.day.days(1));
         c.updated=Some(Instant::now());
         c.grid=Some(c.day.grid_start());
         let meeting=|first,last,subject:&str,when:&str,location:&str,body:&str|Event{
