@@ -490,6 +490,8 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         WM_DPICHANGED|WM_DISPLAYCHANGE=>{with_ui(shell::position);0},
         WM_CONTEXTMENU=>{with_ui(|ui|shell::context_menu(ui,wp as HWND,lp));0},
         m if m>=0xc000 && m==shell::taskbar_created()=>{with_ui(|u|shell::tray(u,true));0},
+        WM_HOTKEY if shell::blackout::active()=>0,
+        shell::CALLBACK if shell::blackout::active()=>0,
         shell::CALLBACK=>{if lp as u32==WM_RBUTTONUP{with_ui(shell::menu);}else if lp as u32==WM_LBUTTONUP{with_ui(|u|shell::expand(u,true));}else if lp as u32==NIN_BALLOONUSERCLICK{with_ui(|u|{if let Some(id)=u.due_note.clone(){u.active_note=Some(id);shell::expand(u,true);u.navigate("notes");}});}0},
         shell::REVEAL|WM_HOTKEY=>{with_ui(|u|shell::expand(u,if msg==shell::REVEAL{true}else{!u.expanded}));0},
         WM_DROPFILES=>{let h=wp as HDROP;let count=DragQueryFileW(h,0xffffffff,null_mut(),0).min(128);let mut paths=Vec::new();for i in 0..count{let n=DragQueryFileW(h,i,null_mut(),0);if n>32767{continue}let mut buffer=vec![0;n as usize+1];let len=DragQueryFileW(h,i,buffer.as_mut_ptr(),buffer.len() as _);if len>0{paths.push(PathBuf::from(OsString::from_wide(&buffer[..len as usize])));}}DragFinish(h);with_ui(|u|{if u.dirty_note{if let Err(reason)=core::save_note(u){u.status(&reason);return}}shell::expand(u,true);let message=workspace::drop_files(u,paths).unwrap_or_else(|e|e);u.status(&message);});0},
@@ -507,12 +509,12 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
             quit=true;
         }else{shell::expand(u,false);}});if quit{DestroyWindow(hwnd);}0},
         WM_WTSSESSION_CHANGE=>{with_ui(|u|match wp as u32{
-            WTS_SESSION_LOCK|WTS_SESSION_LOGOFF|WTS_REMOTE_DISCONNECT=>{u.locked=true;u.clear_calendar();devices::leave(u.page);devices::stop();activity::stop();ShowWindow(hwnd,SW_HIDE);side_widgets::sync(u);chrome::clear_label_cache();},
+            WTS_SESSION_LOCK|WTS_SESSION_LOGOFF|WTS_REMOTE_DISCONNECT=>{u.locked=true;shell::blackout::teardown();u.clear_calendar();devices::leave(u.page);devices::stop();activity::stop();ShowWindow(hwnd,SW_HIDE);side_widgets::sync(u);chrome::clear_label_cache();},
             WTS_SESSION_UNLOCK|WTS_SESSION_LOGON|WTS_REMOTE_CONNECT=>{u.locked=false;if u.page=="calendar"{u.show_calendar(true);shell::position(u);u.layout();}if !u.paused && !u.isolated{devices::restore(&u.profile);if !u.suppressed && u.hidden_until.is_none(){ShowWindow(hwnd,SW_SHOWNOACTIVATE);}side_widgets::sync(u);}},_=>{}
         });0},
         WM_QUERYENDSESSION=>1,
         WM_ENDSESSION if wp!=0=>{with_ui(|u|{let _=side_widgets::flush(u);if u.dirty_note{let _=core::save_note(u);}devices::stop();activity::stop();});0},
-        WM_DESTROY=>{note_preview::clear();motion_surface::end(hwnd);mask_workspace_for_animation(hwnd,false);side_widgets::close();with_ui(|u|{shell::tray(u,false);if !u.isolated{windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(hwnd);WTSUnRegisterSessionNotification(hwnd);}UnregisterHotKey(hwnd,1);devices::stop();activity::stop();});PostQuitMessage(0);0},
+        WM_DESTROY=>{shell::blackout::teardown();note_preview::clear();motion_surface::end(hwnd);mask_workspace_for_animation(hwnd,false);side_widgets::close();with_ui(|u|{shell::tray(u,false);if !u.isolated{windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(hwnd);WTSUnRegisterSessionNotification(hwnd);}UnregisterHotKey(hwnd,1);devices::stop();activity::stop();});PostQuitMessage(0);0},
         _=>DefWindowProcW(hwnd,msg,wp,lp)
     }
 }

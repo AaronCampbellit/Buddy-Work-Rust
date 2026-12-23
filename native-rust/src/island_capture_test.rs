@@ -1749,7 +1749,8 @@ fn search_resume_calendar_and_quick_settings(){
         let grid=FindWindowW(windows_sys::w!("BuddyIslandQuickSettings"),null());
         assert!(!grid.is_null());
         let mut area=RECT::default();GetClientRect(grid,&mut area);
-        assert_eq!(area.right,area.bottom);
+        let mut tile=RECT::default();GetClientRect(GetDlgItem(grid,2),&mut tile);
+        assert_eq!(tile.right,tile.bottom);
         assert!(ui::window_text(GetDlgItem(grid,10),100).contains("Hide duration"));
         capture("quick-settings",grid,area);
         SendMessageW(grid,WM_CLOSE,0,0);
@@ -2086,4 +2087,81 @@ fn week_start(){
         assert!(scrolled<sunday,"scroll back even with only one row remaining");
         assert_eq!((empty_monday,busy,kept),(0,3,8));
     });
+}
+
+#[test]
+#[ignore="exercises a full-screen popup on a private Windows desktop"]
+fn blackout_passes_input_and_scopes_keep_awake_to_agent_mode(){
+    use windows_sys::Win32::System::Power::{SetThreadExecutionState,ES_CONTINUOUS,ES_SYSTEM_REQUIRED};
+    use shell::blackout::start_on_private_station as start;
+    let folder=env::temp_dir().join(format!("Buddy-blackout-{}-{}",std::process::id(),core::now()));
+    fs::create_dir_all(&folder).unwrap();
+    workspace::with_private_test_desktop(||unsafe{
+        let hwnd=create_window(&folder,true,&[]);
+        with_ui(|u|shell::context_menu(u,hwnd,60|(60<<16)));
+        let grid=FindWindowW(windows_sys::w!("BuddyIslandQuickSettings"),null());
+        let button=GetDlgItem(grid,11);
+        let caption=ui::window_text(button,100);
+        assert!(caption.contains("Agent Mode") && caption.contains("Ctrl+Alt+B"));
+        if let Some(dir)=env::var_os("BUDDY_UI_CAPTURE_DIR"){
+            let mut area=RECT::default();GetClientRect(grid,&mut area);
+            save(Path::new(&dir),"blackout-quick",&render(grid,area));
+        }
+        let cover=||FindWindowW(windows_sys::w!("BuddyBlackout"),null());
+        // The station itself is invisible. Check the top-level windows' own styles.
+        let shown=|w|GetWindowLongW(w,GWL_STYLE) as u32 & WS_VISIBLE!=0;
+        let original=SetThreadExecutionState(ES_CONTINUOUS);
+        assert_ne!(original,0);
+        SendMessageW(button,BM_CLICK,0,0);
+        assert_eq!(IsWindow(grid),0);
+        if shell::blackout::active(){
+            SendMessageW(cover(),WM_HOTKEY,2,0);
+        }
+        assert!(cover().is_null() && shown(hwnd));
+        assert_eq!(SetThreadExecutionState(ES_CONTINUOUS),ES_CONTINUOUS);
+        with_ui(start);
+        let h=cover();
+        assert!(!h.is_null() && shown(h) && !shown(hwnd));
+        let required=WS_EX_TOPMOST|WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE;
+        assert_eq!(GetWindowLongW(h,GWL_EXSTYLE) as u32 & required,required);
+        assert_eq!(SendMessageW(h,WM_NCHITTEST,0,0),HTTRANSPARENT as isize);
+        assert_eq!(SendMessageW(h,WM_MOUSEACTIVATE,0,0),MA_NOACTIVATE as isize);
+        assert_ne!(SetThreadExecutionState(ES_SYSTEM_REQUIRED) & ES_SYSTEM_REQUIRED,0);
+        let check_bounds=||{
+            let mut r=RECT::default();GetWindowRect(h,&mut r);
+            assert_eq!((r.left,r.top),(GetSystemMetrics(SM_XVIRTUALSCREEN),GetSystemMetrics(SM_YVIRTUALSCREEN)));
+            assert_eq!((r.right-r.left,r.bottom-r.top),(GetSystemMetrics(SM_CXVIRTUALSCREEN),GetSystemMetrics(SM_CYVIRTUALSCREEN)));
+        };
+        check_bounds();
+        MoveWindow(h,20,20,160,80,0);SendMessageW(h,WM_DISPLAYCHANGE,0,0);
+        check_bounds();
+        let mut area=RECT::default();GetClientRect(h,&mut area);
+        assert!(render(h,area).pixels().all(|p|p.0[..3]==[0,0,0]));
+        SendMessageW(h,WM_MOUSEMOVE,0,0);
+        SendMessageW(h,WM_LBUTTONDOWN,1,0);
+        SendMessageW(h,WM_LBUTTONUP,0,0);
+        SendMessageW(hwnd,WM_TIMER,2,0);
+        assert!(shell::blackout::active() && !shown(hwnd));
+        SendMessageW(h,WM_LBUTTONDBLCLK,1,0);
+        SendMessageW(h,WM_LBUTTONUP,0,0);
+        SendMessageW(h,WM_KEYDOWN,VK_ESCAPE as _,0);
+        SendMessageW(hwnd,WM_HOTKEY,1,0);
+        assert!(shell::blackout::active() && !shown(hwnd));
+        SendMessageW(h,WM_HOTKEY,2,0);
+        assert!(cover().is_null() && shown(hwnd));
+        assert_eq!(SetThreadExecutionState(ES_CONTINUOUS),ES_CONTINUOUS);
+        with_ui(start);
+        SendMessageW(hwnd,WM_WTSSESSION_CHANGE,WTS_SESSION_LOCK as _,0);
+        assert!(!shell::blackout::active() && !shown(hwnd));
+        SendMessageW(hwnd,WM_WTSSESSION_CHANGE,WTS_SESSION_UNLOCK as _,0);
+        assert_eq!(SetThreadExecutionState(ES_CONTINUOUS),ES_CONTINUOUS);
+        with_ui(|u|{u.paused=true;ShowWindow(hwnd,SW_HIDE);start(u);});
+        SendMessageW(cover(),WM_CLOSE,0,0);
+        assert!(!shell::blackout::active() && !shown(hwnd));
+        with_ui(start);
+        close_app(hwnd);
+        assert!(cover().is_null());
+        assert_eq!(SetThreadExecutionState(original|ES_CONTINUOUS),ES_CONTINUOUS);
+    });
+    fs::remove_dir_all(folder).unwrap();
 }

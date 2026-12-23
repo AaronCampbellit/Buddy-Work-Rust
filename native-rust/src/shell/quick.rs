@@ -8,6 +8,7 @@ const TILES:[(&str,Icon);9]=[
     ("Pin open",Icon::Pin),("Settings",Icon::Settings),("More",Icon::More),
 ];
 const DURATION:usize=10;
+const BLACKOUT:usize=11;
 thread_local!{static ACTIVE:std::cell::Cell<HWND>=const{std::cell::Cell::new(null_mut())};}
 pub(super) fn dismiss(){
     let h=ACTIVE.get();
@@ -87,6 +88,11 @@ unsafe fn draw(d:&DRAWITEMSTRUCT,ui:&Ui){
     let center=DT_CENTER|DT_SINGLELINE|DT_VCENTER;
     let value=crate::ui::window_text(d.hwndItem,200);
     let value=value.split_once(" · ").map_or("",|(_,v)|v);
+    if id==BLACKOUT{
+        chrome::text(d.hDC,chrome::rect(0,p(4),rect.right,p(22)),"Agent Mode blackout",ui.dialog_font(),ink,center);
+        chrome::text(d.hDC,chrome::rect(0,p(25),rect.right,p(21)),value,ui.dialog_font(),accent,center);
+        return
+    }
     if id!=DURATION{
         chrome::icon(d.hDC,mid-p(9),p(9),p(18),TILES[i].1,accent,face);
         chrome::text(d.hDC,chrome::rect(0,p(28),rect.right,p(20)),TILES[i].0,ui.dialog_font(),ink,center);
@@ -118,6 +124,7 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:usize,lp:isize)->isize{
                 7=>{let pinned=INTERACTION.with(|i|{let mut s=i.borrow_mut();s.pinned=!s.pinned;s.pinned});dismiss();if pinned{expand(ui,true);}}
                 8=>{dismiss();expand(ui,true);ui.select_workspace("settings");}
                 9=>{let mut r=RECT::default();GetWindowRect(h,&mut r);dismiss();show_menu(ui,POINT{x:r.left,y:r.top});}
+                BLACKOUT=>{dismiss();blackout::show(ui);}
                 _=>edit(h,wp,ui),
             });
             0
@@ -131,15 +138,16 @@ pub(super) fn show(ui:&Ui,at:POINT){unsafe{
     let instance=GetModuleHandleW(null());
     RegisterClassW(&WNDCLASSW{lpfnWndProc:Some(proc),hInstance:instance,lpszClassName:class,hCursor:LoadCursorW(null_mut(),IDC_ARROW),..Default::default()});
     let p=|n:i32|(n as f32*ui.monitor_dpi as f32/96.).round()as i32;
-    let size=p(296);
+    let width=p(296);
+    let height=p(352);
     let mut info=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>()as _,..Default::default()};
     GetMonitorInfoW(MonitorFromPoint(at,MONITOR_DEFAULTTONEAREST),&mut info);
     let r=info.rcWork;
     let h=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,class,windows_sys::w!("Buddy quick settings"),WS_POPUP|WS_CLIPCHILDREN,
-        at.x.min(r.right-size).max(r.left),at.y.min(r.bottom-size).max(r.top),size,size,ui.hwnd.0,null_mut(),instance,null());
+        at.x.min(r.right-width).max(r.left),at.y.min(r.bottom-height).max(r.top),width,height,ui.hwnd.0,null_mut(),instance,null());
     if h.is_null(){return}
     ACTIVE.set(h);
-    let region=CreateRoundRectRgn(0,0,size+1,size+1,24,24);
+    let region=CreateRoundRectRgn(0,0,width+1,height+1,24,24);
     if SetWindowRgn(h,region,0)==0{DeleteObject(region);}
     for id in [1,DURATION,2,3,4,5,6,7,8,9]{
         let i=if id==DURATION{0}else{id as i32-1};
@@ -150,6 +158,9 @@ pub(super) fn show(ui:&Ui,at:POINT){unsafe{
             x,y,p(88),height,h,id as _,instance,null());
         chrome::install_button(button);
     }
+    let button=CreateWindowExW(0,windows_sys::w!("BUTTON"),windows_sys::w!("Agent Mode blackout · Stays awake  ·  Ctrl+Alt+B to exit"),
+        WS_VISIBLE|WS_CHILD|WS_TABSTOP|BS_OWNERDRAW as u32,p(10),p(292),p(276),p(50),h,BLACKOUT as _,instance,null());
+    chrome::install_button(button);
     refresh(h,ui);
     ShowWindow(h,SW_SHOW);SetForegroundWindow(h);SetFocus(GetDlgItem(h,1));
     RedrawWindow(h,null(),null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);

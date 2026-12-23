@@ -1,3 +1,4 @@
+pub(crate) mod blackout;
 pub(crate) mod quick;
 use crate::{core,devices,island,side_widgets,ui::wide,Ui};
 use std::cell::RefCell;
@@ -245,6 +246,7 @@ pub fn reduce_motion(ui:&Ui)->bool{
 }
 
 fn change(ui:&mut Ui,open:bool,explicit:bool){
+    if blackout::active(){return}
     let frame=island::frame();
     if !open && !explicit && INTERACTION.with(|i|i.borrow().pinned){return}
     if !open && ui.dirty_note && ui.page=="notes"{
@@ -394,7 +396,7 @@ pub fn tray(ui:&Ui,create:bool){
         if !icon.is_null(){DestroyIcon(icon);}
     }
 }
-pub fn balloon(ui:&Ui,title:&str,body:&str){if ui.isolated{return}let mut n=tray_data(ui);n.uFlags=NIF_INFO;n.dwInfoFlags=NIIF_INFO;
+pub fn balloon(ui:&Ui,title:&str,body:&str){if ui.isolated || blackout::active(){return}let mut n=tray_data(ui);n.uFlags=NIF_INFO;n.dwInfoFlags=NIIF_INFO;
     for (slot,ch) in n.szInfoTitle.iter_mut().take(63).zip(title.encode_utf16()){*slot=ch;}for (slot,ch) in n.szInfo.iter_mut().take(255).zip(body.encode_utf16()){*slot=ch;}unsafe{Shell_NotifyIconW(NIM_MODIFY,&n);}}
 pub fn menu(ui:&mut Ui){
     let mut point=POINT::default();
@@ -448,6 +450,7 @@ fn show_menu(ui:&mut Ui,mouse:POINT){unsafe{
     let pinned=INTERACTION.with(|i|i.borrow().pinned);
     AppendMenuW(m,MF_STRING|if pinned{MF_CHECKED}else{0},8,wide("Pin island open").as_ptr());
     item(4,"Hide temporarily");
+    item(9,"Agent Mode blackout  ·  Ctrl+Alt+B to return");
     item(5,"Next display");
 
     let mut shortcuts=Vec::new();
@@ -477,7 +480,9 @@ fn show_menu(ui:&mut Ui,mouse:POINT){unsafe{
     SetForegroundWindow(ui.hwnd.0);
     let cmd=crate::chrome::menu::track(ui.hwnd.0,m,TPM_RETURNCMD|TPM_RIGHTBUTTON,mouse.x,mouse.y,ui.appearance);DestroyMenu(m);
     match cmd{1=>{ui.paused=false;expand(ui,true);},2=>{ui.paused=false;expand(ui,true);ui.switch_page("settings");},3=>{ui.paused=!ui.paused;if ui.paused{devices::stop();crate::activity::stop();ShowWindow(ui.hwnd.0,SW_HIDE);}else{if !ui.isolated{devices::restore(&ui.profile);}ShowWindow(ui.hwnd.0,SW_SHOWNOACTIVATE);}side_widgets::sync(ui);core::tick(ui);},
-        4=>hide_temporarily(ui),5=>{let _=core::action(ui,"settings","display");},6=>{expand(ui,true);ui.switch_page("diagnostics")},7=>{ui.quitting=true;PostMessageW(ui.hwnd.0,WM_CLOSE,0,0);},8=>{let pin=INTERACTION.with(|i|{let mut i=i.borrow_mut();i.pinned=!i.pinned;i.pinned});if pin{expand(ui,true);}},10..=12 if !ui.paused && !ui.suppressed && !ui.locked=>{
+        4=>hide_temporarily(ui),5=>{let _=core::action(ui,"settings","display");},6=>{expand(ui,true);ui.switch_page("diagnostics")},7=>{ui.quitting=true;PostMessageW(ui.hwnd.0,WM_CLOSE,0,0);},8=>{let pin=INTERACTION.with(|i|{let mut i=i.borrow_mut();i.pinned=!i.pinned;i.pinned});if pin{expand(ui,true);}},
+        9=>blackout::show(ui),
+        10..=12 if !ui.paused && !ui.suppressed && !ui.locked=>{
             let key=match cmd{10=>"freeze",11=>"resume",_=>"standby"};
             let msg=devices::call_control(key).unwrap_or_else(|e|e);
             ui.status(&msg);
@@ -592,7 +597,7 @@ fn raise_if_covered(hwnd:HWND,hit:HWND){
 }
 pub fn check_copy_overlay(ui:&mut Ui){
     let expired=INTERACTION.with(|i|i.borrow().copy_until.is_none_or(|end|Instant::now()>=end));
-    if expired || ui.isolated || ui.paused || ui.locked || ui.hidden_until.is_some(){
+    if expired || blackout::active() || ui.isolated || ui.paused || ui.locked || ui.hidden_until.is_some(){
         unsafe{KillTimer(ui.hwnd.0,COPY_TIMER);}
         INTERACTION.with(|i|i.borrow_mut().copy_until=None);
         return
@@ -612,7 +617,7 @@ pub fn check_copy_overlay(ui:&mut Ui){
     }
 }
 pub fn visibility(ui:&mut Ui,check_foreground:bool){
-    if ui.locked || ui.paused{return}
+    if blackout::active() || ui.locked || ui.paused{return}
     let expired=if let Some(deadline)=ui.hidden_until{
         if deadline>Instant::now(){return}
         ui.hidden_until=None;

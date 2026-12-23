@@ -404,7 +404,7 @@ pub fn set_opacity(alpha:u8){
 }
 pub fn sync(ui:&mut Ui){
     let geometry=island::frame();
-    let available=!ui.locked && !ui.paused && !ui.suppressed && ui.hidden_until.is_none();
+    let available=!crate::shell::blackout::active() && !ui.locked && !ui.paused && !ui.suppressed && ui.hidden_until.is_none();
     if !available{ui.pending_widget_note=None;crate::note_preview::clear();}
     else if !ui.expanded && !geometry.animating{
         if let Some(row)=core::widget_note(ui).filter(|_|geometry.widgets.iter().any(|(kind,_)|*kind==Widget::Note)){
@@ -415,7 +415,7 @@ pub fn sync(ui:&mut Ui){
         crate::note_preview::validate(ui);
     }
     let view=Bounds::rect(&geometry.widget_view);
-    if ui.expanded||ui.locked||ui.paused||ui.suppressed||ui.hidden_until.is_some()||geometry.widgets.is_empty()||view.w<1||view.h<1{
+    if ui.expanded||!available||geometry.widgets.is_empty()||view.w<1||view.h<1{
         // Opening the pinned note commits its native widget editor before
         // setting pending_widget_note. The same uninterrupted command hides it.
         if ui.pending_widget_note.is_none(){let _=flush(ui);}
