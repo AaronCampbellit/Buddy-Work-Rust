@@ -28,6 +28,10 @@ pub(crate) fn formatted_clipboard(hwnd:HWND,limit:usize)->Option<(Option<Vec<u8>
     let read=|name:&str|global_bytes(unsafe{RegisterClipboardFormatW(wide(name).as_ptr())},limit);
     Some((read("HTML Format"),read("Rich Text Format")))
 }
+pub(crate) fn image_available()->bool{
+    [CF_DIBV5 as u32,CF_DIB as u32,CF_BITMAP as u32,png_format()].into_iter()
+        .any(|format|format!=0 && unsafe{IsClipboardFormatAvailable(format)!=0})
+}
 fn png_format()->u32 {unsafe{RegisterClipboardFormatW(wide("PNG").as_ptr())}}
 pub(super) enum Clip {Text(String),Image(Bitmap)}
 fn buddy_image_format()->u32{unsafe{RegisterClipboardFormatW(wide("Buddy.Work.ImageCopy").as_ptr())}}
@@ -310,10 +314,16 @@ pub(super) mod isolation_test {
     fn private_desktop_clipboard_roundtrip() {with_private_desktop(||unsafe {
             let hwnd=CreateWindowExW(0,wide("STATIC").as_ptr(),wide("Buddy synthetic test").as_ptr(),0,0,0,10,10,null_mut(),null_mut(),null_mut(),null());
             assert!(!hwnd.is_null());
+            assert_ne!(AddClipboardFormatListener(hwnd),0);
             copy_text(hwnd,"Synthetic clipboard ✓").unwrap();
+            assert!(!image_available());
             assert!(matches!(read_clip(hwnd,false).unwrap(),Some(Clip::Text(s)) if s=="Synthetic clipboard ✓"));
             let bitmap=Bitmap{width:2,height:1,pixels:vec![0,0,255,255,255,0,0,120]};
             copy_bitmap(hwnd,&bitmap).unwrap();
+            assert!(image_available());
+            let mut notification=MSG::default();
+            assert_ne!(PeekMessageW(&mut notification,hwnd,WM_CLIPBOARDUPDATE,WM_CLIPBOARDUPDATE,PM_REMOVE),0);
+            RemoveClipboardFormatListener(hwnd);
             assert!(read_history_change(hwnd).unwrap().1.is_none(),"Buddy's image copy should not create another history entry");
             let Some(Clip::Image(actual))=read_clip(hwnd,true).unwrap() else{panic!("No image")};
             assert_eq!(actual.pixels,bitmap.pixels);

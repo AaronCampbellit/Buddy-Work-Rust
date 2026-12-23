@@ -64,7 +64,7 @@ impl Ui {
     }
 
     pub(super) fn scale(&self)->f32 {self.monitor_dpi as f32/96.0*self.zoom as f32/100.0}
-    pub(super) fn px(&self,n:i32)->i32 {(n as f32*self.scale()).round() as i32}
+    pub(crate) fn px(&self,n:i32)->i32 {(n as f32*self.scale()).round() as i32}
     fn home_record(&self)->Option<&Vec<String>>{
         let id=self.home_note.as_ref()?;self.records.get("notes")?.iter().find(|r|r.len()>=7&&r.first()==Some(id))
     }
@@ -581,7 +581,7 @@ impl Ui {
                 let thumb=windows::Win32::Foundation::RECT{left:at,top:r.top+p(3),right:at+p(46),bottom:r.bottom-p(3)};
                 if inline_images::clipboard_thumb(self,i,windows::Win32::Graphics::Gdi::HDC(dc),thumb){at+=p(52);}
             }
-            if self.page=="calendar"{self.calendar_row(dc,inset(r,p(4)),i);return true}
+            if self.page=="calendar"{self.calendar_row(dc,r,i);return true}
             let mut name=String::new();
             unsafe{
                 let n=SendMessageW(self.list,LB_GETTEXTLEN,i,0);

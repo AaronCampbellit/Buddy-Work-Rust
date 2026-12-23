@@ -261,10 +261,11 @@ impl Ui{
         }
     }
 
-    pub(in crate::ui) fn calendar_row(&self,dc:HDC,r:RECT,i:usize){
+    pub(in crate::ui) fn calendar_row(&self,dc:HDC,bounds:RECT,i:usize){
         let c=&self.calendar;
         let Some(row)=c.rows.get(i)else{return};
         let p=|n|self.px(n);
+        let r=chrome::inset(bounds,p(4));
         let mid=(r.top+r.bottom)/2;
         let (_,_,ink,accent)=self.appearance;
         let muted=chrome::muted(self.appearance);
@@ -272,7 +273,11 @@ impl Ui{
         let now=Date::now();
         if c.view==View::Week{
             let day=row.day;
-            let first=i==0 || c.rows[i-1].day!=day || i==unsafe{SendMessageW(self.list,LB_GETTOPINDEX,0,0)} as usize;
+            let new_day=i>0 && c.rows[i-1].day!=day;
+            if new_day{
+                chrome::fill(dc,rect(r.left,bounds.top,r.right-r.left,p(1)),chrome::divider(self.appearance));
+            }
+            let first=i==0 || new_day || i==unsafe{SendMessageW(self.list,LB_GETTOPINDEX,0,0)} as usize;
             let width=p(if c.detail.is_some(){78}else{138});
             if first{
                 let label=format!("{}   {} {}",WEEKDAYS[day.weekday()as usize],&day.name()[..3],day.day);

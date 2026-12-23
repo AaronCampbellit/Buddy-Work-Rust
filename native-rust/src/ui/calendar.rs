@@ -193,8 +193,17 @@ impl Ui{
         }
         Request{receiver,_cancel:cancel}
     }
-    pub(crate) fn show_calendar(&mut self){
+    pub(crate) fn show_calendar(&mut self,opening:bool){
         if !self.calendar_enabled() || self.page!="calendar" || self.locked{return}
+        if opening{
+            self.calendar.view=match core::setting(self,"calendarView","Month"){
+                "Week"=>View::Week,
+                "Year"=>View::Year,
+                _=>View::Month,
+            };
+            self.calendar.detail=None;
+            self.calendar.description=None;
+        }
         self.calendar.fiscal=Fiscal::new(core::setting(self,"fiscalStart",""),core::setting(self,"fiscalEnd",""));
         self.ensure_schedule(false);
     }

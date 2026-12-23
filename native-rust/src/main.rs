@@ -135,9 +135,7 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, message: u32, wp: usize, lp: i
         let mut handled=false;
         with_ui(|ui| {
             if ui.page!="notes" || !ui.expanded || ui.locked || ui.active_note.is_none(){return}
-            use windows_sys::Win32::System::{DataExchange::{IsClipboardFormatAvailable,RegisterClipboardFormatW}, Ole::{CF_BITMAP,CF_DIB,CF_DIBV5}};
-            let png=RegisterClipboardFormatW(wide("PNG").as_ptr());
-            let image=[CF_DIBV5 as u32,CF_DIB as u32,CF_BITMAP as u32,png].into_iter().any(|format|format!=0&&IsClipboardFormatAvailable(format)!=0);
+            let image=workspace::image_available();
             if image {handled=true;ui.run_action("attach");}
         });
         if handled{return 0}
@@ -395,9 +393,11 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         WM_COMMAND=>{with_ui(|u|match (wp&0xffff) as u16{
             188=>shell::step_height(u,-20),189=>shell::step_height(u,20),id=>u.command(id,(wp>>16) as u16)
         });0},
+        WM_CLIPBOARDUPDATE=>{with_ui(shell::clipboard_updated);0},
         WM_TIMER=>{
             with_ui(|u|match wp {
                 shell::TRAY_RETRY=>shell::tray(u,true),
+                shell::COPY_TIMER=>shell::check_copy_overlay(u),
                 shell::MOTION_TIMER=>shell::animate(u),
                 1=>{shell::visibility(u,true);if !u.paused && !u.locked{
                     core::tick(u);u.calendar_tick();u.finish_input_picker();devices::finish_scan(u);activity::tick(u);
@@ -500,11 +500,11 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         }else{shell::expand(u,false);}});if quit{DestroyWindow(hwnd);}0},
         WM_WTSSESSION_CHANGE=>{with_ui(|u|match wp as u32{
             WTS_SESSION_LOCK|WTS_SESSION_LOGOFF|WTS_REMOTE_DISCONNECT=>{u.locked=true;u.clear_calendar();devices::leave(u.page);devices::stop();activity::stop();ShowWindow(hwnd,SW_HIDE);side_widgets::sync(u);chrome::clear_label_cache();},
-            WTS_SESSION_UNLOCK|WTS_SESSION_LOGON|WTS_REMOTE_CONNECT=>{u.locked=false;if u.page=="calendar"{u.show_calendar();u.layout();}if !u.paused && !u.isolated{devices::restore(&u.profile);if !u.suppressed && u.hidden_until.is_none(){ShowWindow(hwnd,SW_SHOWNOACTIVATE);}side_widgets::sync(u);}},_=>{}
+            WTS_SESSION_UNLOCK|WTS_SESSION_LOGON|WTS_REMOTE_CONNECT=>{u.locked=false;if u.page=="calendar"{u.show_calendar(true);shell::position(u);u.layout();}if !u.paused && !u.isolated{devices::restore(&u.profile);if !u.suppressed && u.hidden_until.is_none(){ShowWindow(hwnd,SW_SHOWNOACTIVATE);}side_widgets::sync(u);}},_=>{}
         });0},
         WM_QUERYENDSESSION=>1,
         WM_ENDSESSION if wp!=0=>{with_ui(|u|{let _=side_widgets::flush(u);if u.dirty_note{let _=core::save_note(u);}devices::stop();activity::stop();});0},
-        WM_DESTROY=>{note_preview::clear();motion_surface::end(hwnd);mask_workspace_for_animation(hwnd,false);side_widgets::close();with_ui(|u|{shell::tray(u,false);if !u.isolated{WTSUnRegisterSessionNotification(hwnd);}UnregisterHotKey(hwnd,1);devices::stop();activity::stop();});PostQuitMessage(0);0},
+        WM_DESTROY=>{note_preview::clear();motion_surface::end(hwnd);mask_workspace_for_animation(hwnd,false);side_widgets::close();with_ui(|u|{shell::tray(u,false);if !u.isolated{windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(hwnd);WTSUnRegisterSessionNotification(hwnd);}UnregisterHotKey(hwnd,1);devices::stop();activity::stop();});PostQuitMessage(0);0},
         _=>DefWindowProcW(hwnd,msg,wp,lp)
     }
 }
@@ -530,6 +530,8 @@ fn run()->Result<(),String>{unsafe{
     let mut ui=Ui::new(TypedWindow(hwnd),profile,isolated)?;SetWindowSubclass(ui.detail_box,Some(editor_proc),1,0);
     SetWindowSubclass(GetDlgItem(hwnd,ui::COMPACT as i32),Some(compact_proc),2,0);
     ui.reorder_navigation();ui.navigate("home");core::tick(&mut ui);shell::position(&mut ui);
+    // Polling remains active if clipboard notifications are unavailable.
+    if !isolated{windows_sys::Win32::System::DataExchange::AddClipboardFormatListener(hwnd);}
     if !isolated{WTSRegisterSessionNotification(hwnd,0);shell::taskbar_created();shell::tray(&ui,true);if RegisterHotKey(hwnd,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_SPACE as u32)==0{ui.status("Ctrl+Alt+Space is already in use. Open Buddy from its tray icon.");}devices::restore(&ui.profile);}
     DragAcceptFiles(hwnd,1);SetTimer(hwnd,1,1000,None);if ui.expanded{SetTimer(hwnd,2,50,None);}
     WINDOW.with(|s|*s.borrow_mut()=Some(ui));ShowWindow(hwnd,SW_SHOWNOACTIVATE);

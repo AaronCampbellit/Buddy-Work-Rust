@@ -77,6 +77,7 @@ pub fn palette(ui:&Ui)->(u32,u32,u32,u32){
     }
 }
 pub const MOTION_TIMER:usize=9;
+pub const COPY_TIMER:usize=12;
 const GRACE:Duration=Duration::from_millis(300);
 const REOPEN_DELAY:Duration=Duration::from_millis(1_200);
 
@@ -84,6 +85,7 @@ const REOPEN_DELAY:Duration=Duration::from_millis(1_200);
 struct Interaction {
     pinned:bool,
     hover_blocked_until:Option<Instant>,
+    copy_until:Option<Instant>,
     left_at:Option<Instant>,
     pointer_seen:bool,
     inside_body:bool,
@@ -567,6 +569,48 @@ fn belongs_to_island(island:HWND,hit:HWND)->bool{unsafe{
     // Its side cards and their controls share the island's root owner.
     !hit.is_null() && GetAncestor(hit,GA_ROOTOWNER)==island
 }}
+// A copy banner can appear just after the clipboard changes. Reassert the
+// island's place in the topmost group briefly, without activating the window.
+pub fn clipboard_updated(ui:&mut Ui){
+    if ui.isolated || ui.locked || ui.paused || !crate::workspace::image_available(){return}
+    let mut owner_pid=0;
+    unsafe{
+        let owner=GetClipboardOwner();
+        if !owner.is_null(){GetWindowThreadProcessId(owner,&mut owner_pid);}
+        if owner_pid==GetCurrentProcessId(){return}
+    }
+    if ui.hidden_until.is_none(){
+        INTERACTION.with(|i|i.borrow_mut().copy_until=Some(Instant::now()+Duration::from_millis(1600)));
+        unsafe{SetTimer(ui.hwnd.0,COPY_TIMER,100,None);}
+        check_copy_overlay(ui);
+    }
+    crate::workspace::capture_clipboard(ui,true);
+}
+fn raise_if_covered(hwnd:HWND,hit:HWND){
+    if hit.is_null() || belongs_to_island(hwnd,hit){return}
+    unsafe{SetWindowPos(hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);}
+}
+pub fn check_copy_overlay(ui:&mut Ui){
+    let expired=INTERACTION.with(|i|i.borrow().copy_until.is_none_or(|end|Instant::now()>=end));
+    if expired || ui.isolated || ui.paused || ui.locked || ui.hidden_until.is_some(){
+        unsafe{KillTimer(ui.hwnd.0,COPY_TIMER);}
+        INTERACTION.with(|i|i.borrow_mut().copy_until=None);
+        return
+    }
+    // The snipping surface itself can temporarily suppress the island.
+    // Respect fullscreen exclusions and let normal visibility restore it.
+    if ui.suppressed{visibility(ui,true);}
+    if ui.suppressed || focus_blocks(ui){return}
+    let body=island::frame().body;
+    let mut point=POINT{x:(body.left+body.right)/2,y:body.top+((body.bottom-body.top)/2).min(ui.px(20))};
+    unsafe{
+        if IsWindowVisible(ui.hwnd.0)==0 || ClientToScreen(ui.hwnd.0,&mut point)==0{return}
+        let hit=WindowFromPoint(point);
+        if !belongs_to_island(ui.hwnd.0,hit) && !foreground_hidden(ui){
+            raise_if_covered(ui.hwnd.0,hit);
+        }
+    }
+}
 pub fn visibility(ui:&mut Ui,check_foreground:bool){
     if ui.locked || ui.paused{return}
     let expired=if let Some(deadline)=ui.hidden_until{
@@ -777,6 +821,14 @@ fn hover_accepts_the_island_and_owned_card_controls_only(){
         let cover=window(null_mut(),WS_POPUP|WS_VISIBLE,10);
         assert!(!island.is_null() && !cover.is_null());
         assert!(!belongs_to_island(island,cover));
+        let flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE;
+        SetWindowPos(island,HWND_TOPMOST,0,0,0,0,flags);
+        SetWindowPos(cover,HWND_TOPMOST,0,0,0,0,flags);
+        let active=GetActiveWindow();
+        assert_eq!(GetWindow(cover,GW_HWNDNEXT),island);
+        raise_if_covered(island,cover);
+        assert_eq!(GetWindow(island,GW_HWNDNEXT),cover);
+        assert_eq!(GetActiveWindow(),active,"raising Buddy must not take focus");
         assert!(!belongs_to_island(island,null_mut()));
         assert!(belongs_to_island(island,island));
         let card=window(island,WS_POPUP|WS_VISIBLE,125);

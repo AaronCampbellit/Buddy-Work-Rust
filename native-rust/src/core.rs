@@ -18,6 +18,7 @@ pub(crate) const OPTIONS:&[(&str,&str,&str,&str)]=&[
     ("compactWidth","Minimized width","Auto","Enter 50–840 or Auto to fit the caption"),
     ("compactHeight","Minimized height","40","Enter 24–160 (default 40)"),
     ("calendar","Classic Outlook calendar","off","on · off"),
+    ("calendarView","Default calendar view","Month","Week · Month · Year"),
     ("fiscalStart","Fiscal year start","","MM-DD (07-01). End adjusts automatically. Clear to turn off."),
     ("fiscalEnd","Fiscal year end","","MM-DD (06-30). Start adjusts automatically. Clear to turn off."),
     ("autostart","Start at sign-in","off","on · off"),("motion","Reduced motion","off","on · off"),

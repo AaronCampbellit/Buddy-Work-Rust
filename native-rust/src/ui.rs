@@ -372,7 +372,7 @@ impl Ui{
         }
         let actions=match page{"audio"|"camera"|"studio"|"ocr"=>devices::actions(page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::actions(page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::actions(page),_=>core::actions(page)};
         self.actions=actions;self.configure_actions();
-        let message=match page{"calendar"=>{self.show_calendar();String::new()},"audio"|"camera"|"studio"|"ocr"=>devices::render(self,page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::render(self,page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::render(self,page),_=>core::render(self,page)};
+        let message=match page{"calendar"=>{self.show_calendar(calendar_resize);String::new()},"audio"|"camera"|"studio"|"ocr"=>devices::render(self,page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::render(self,page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::render(self,page),_=>core::render(self,page)};
         if page=="notes" && window_text(self.search_box,32768)!=self.search {label(self.search_box,&self.search);}
         self.status(&self.read_error.clone().unwrap_or(message));
         if left_editor || calendar_resize {crate::shell::position(self);}

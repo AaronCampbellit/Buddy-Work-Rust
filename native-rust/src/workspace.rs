@@ -3,7 +3,7 @@ mod files;
 pub(crate) mod markup;
 pub(crate) const MARKUP_CHANGED:u32=windows_sys::Win32::UI::WindowsAndMessaging::WM_APP+84;
 mod platform;
-pub(crate) use platform::formatted_clipboard;
+pub(crate) use platform::{formatted_clipboard,image_available};
 pub(crate) fn downloads_dir()->Option<PathBuf>{platform::downloads()}
 pub(crate) fn reveal_download(path:&Path)->Result<(),String>{platform::reveal(path)}
 use crate::Ui;
@@ -248,11 +248,12 @@ fn refresh_downloads(ui:&mut Ui,scanner:&mut files::Downloads,dir:&Path)->Result
     }
     Ok(true)
 }
-pub fn tick(ui:&mut Ui){
-    if ui.isolated||ui.paused||ui.read_error.is_some(){return;}
+// An image notification can arrive before the first one-second polling tick.
+pub(crate) fn capture_clipboard(ui:&mut Ui,notified:bool){
+    if ui.isolated||ui.paused||ui.locked||ui.read_error.is_some(){return;}
     let seq=platform::sequence();
     let update=TRACK.with(|t|t.borrow().sequence!=Some(seq));
-    let was_running=TRACK.with(|t|t.borrow().sequence.is_some());
+    let was_running=notified || TRACK.with(|t|t.borrow().sequence.is_some());
     if update {match platform::read_history_change(ui.hwnd.0){
         Ok((seq,value))=>{TRACK.with(|t|t.borrow_mut().sequence=Some(seq));if let Some(clip)=value{
             match remember(ui,clip){
@@ -264,6 +265,10 @@ pub fn tick(ui:&mut Ui){
             }
         }},Err(_)=>{} // Clipboard contention is retried on the next tick.
     }}
+}
+pub fn tick(ui:&mut Ui){
+    if ui.isolated||ui.paused||ui.locked||ui.read_error.is_some(){return;}
+    capture_clipboard(ui,false);
     let stamp=now();
     let due=TRACK.with(|t| {
         let mut t=t.borrow_mut();

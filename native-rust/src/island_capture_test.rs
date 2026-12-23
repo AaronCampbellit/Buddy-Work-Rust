@@ -1671,7 +1671,13 @@ fn search_resume_calendar_and_quick_settings(){
         click(4024);assert_eq!(event_count(),1);
         click(4025);assert_eq!(event_count(),0);
         click(4022);
-        click(3987);
+        with_ui(|u|{
+            u.navigate("settings");
+            core::set(u,"calendarView","Week");
+            u.layout();
+        });
+        capture("calendar-settings",hwnd,island::frame().body);
+        with_ui(|u|u.navigate("calendar"));
         assert_eq!(shown(control(4007)),0);
         assert_eq!(event_count(),8,"seven days plus the second event on Tuesday");
         capture("calendar-week",hwnd,island::frame().body);
@@ -1682,6 +1688,12 @@ fn search_resume_calendar_and_quick_settings(){
         click(3984);
         click(3980);assert_eq!(event_count(),7);
         click(3982);assert_eq!(event_count(),8);
+        click(3989);
+        with_ui(|u|{
+            assert_eq!(core::setting(u,"calendarView",""),"Week");
+            u.navigate("notes");u.navigate("calendar");
+        });
+        assert_eq!(event_count(),8,"returning uses the preferred week without reloading");
         click(3989);
         assert_eq!(ui::window_text(control(4011),50),"December 2026");
         capture("calendar-year",hwnd,island::frame().body);
@@ -1698,6 +1710,7 @@ fn search_resume_calendar_and_quick_settings(){
         click(4022);click(3989);
         with_ui(|u|{
             u.navigate("settings");
+            core::set(u,"calendarView","Year");
             core::set(u,"fiscalStart","07-01");core::set(u,"fiscalEnd","06-30");
             u.navigate("calendar");
         });
@@ -1728,6 +1741,7 @@ fn search_resume_calendar_and_quick_settings(){
         let content=control(3211);
         let has_setting=|name:&str|!FindWindowExW(content,null_mut(),null(),wide(name).as_ptr()).is_null();
         assert!(has_setting("Classic Outlook calendar") && has_setting("Capture 15 seconds"));
+        assert!(has_setting("Default calendar view"));
         assert!(has_setting("Fiscal year start") && has_setting("Fiscal year end"));
         SendMessageW(GetDlgItem(control(3210),3202),BM_CLICK,0,0);
         assert!(has_setting("Minimized width") && has_setting("Minimized height"));
