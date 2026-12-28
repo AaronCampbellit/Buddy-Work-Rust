@@ -186,7 +186,7 @@ pub fn widget_action(ui:&mut Ui,key:&str)->Result<String,String>{
             if get(&row,3)=="1"{return Err("Unpin this item before removing it.".into());}
             persist_rows(ui,"clipboard",|items|{items.remove(i);})?;sweep(ui);
         }
-        "rewrite" if kind!="image"=>{ui.navigate("rewrite");crate::activity::set_rewrite_draft(ui,value);}
+        "editclip" if matches!(kind,"text"|"link")=>return edit_clipboard(ui,value,key),
         _=>return Err("That action is unavailable for this clipboard item.".into())
     }
     if matches!(key,"pin"|"remove")&&ui.page=="clipboard"{render(ui,"clipboard");}
@@ -218,6 +218,24 @@ pub(crate) fn retain_clipboard(records:&mut crate::storage::Records){
         available-=1;true
     });
 }
+fn edit_clipboard(ui:&mut Ui,value:&str,action:&str)->Result<String,String>{
+    let prefer_ai=crate::core::setting(ui,"clipboardEditor","Text editor")=="AI Rewrite";
+    if (action=="rewrite" || (action=="editclip" && prefer_ai)) && crate::activity::rewrite_installed(){
+        ui.navigate("rewrite");
+        if ui.page=="rewrite"{crate::activity::set_rewrite_draft(ui,value);}
+    }else{
+        ui.open_text_editor(value);
+    }
+    Ok(String::new())
+}
+
+pub(crate) fn save_clipboard_draft(ui:&mut Ui,value:String)->Result<String,String>{
+    if value.trim().is_empty(){return Err("Enter text to save.".into());}
+    if value.chars().count()>20_000{return Err("Clipboard history holds up to 20,000 characters per item.".into());}
+    remember(ui,Clip::Text(value))?;
+    Ok("Saved to clipboard history.".into())
+}
+
 fn remember(ui:&mut Ui,clip:Clip)->Result<bool,String>{
     let (kind,value,w,h)=match clip {
         Clip::Text(s)=>{let kind=if files::valid_url(&s){"link"}else{"text"};(kind,s,String::new(),String::new())},
@@ -291,7 +309,7 @@ pub fn tick(ui:&mut Ui){
 }
 pub fn actions(page:&str)->Vec<(&'static str,&'static str)>{
     match page{
-        "clipboard"=>vec![("copy","Copy"),("markup","Edit image"),("search","Search"),("pin","Pin / unpin"),("ocr","Recognize text"),("open","Open link"),("widget","Show on widget"),("unwidget","Hide widget"),("remove","Remove item"),("clear","Clear unpinned"),("save","Export PNG"),("capture","Read current clipboard"),("refresh","Show all"),("texts","Text only"),("links","Links only"),("images","Images only"),("rewrite","Rewrite selected text")],
+        "clipboard"=>vec![("copy","Copy"),("markup","Edit image"),("search","Search"),("pin","Pin / unpin"),("ocr","Recognize text"),("open","Open link"),("widget","Show on widget"),("unwidget","Hide widget"),("remove","Remove item"),("clear","Clear unpinned"),("save","Export PNG"),("capture","Read current clipboard"),("refresh","Show all"),("texts","Text only"),("links","Links only"),("images","Images only"),("editclip","Edit text or link")],
         "markup"=>vec![("markup","Open editor"),("paste","Edit clipboard image"),("import","Open image file"),("save","Export original PNG"),("ocr","Recognize text")],
         "files"=>vec![("pick","Add files"),("folder","Add folder"),("open","Open item"),("reveal","Show in Explorer"),("copyfile","Save a file copy"),("copyfolder","Save a folder copy"),("addpath","Link typed path"),("copypath","Copy path"),("copyitem","Copy file to clipboard"),("remove","Remove from shelf"),("trash","Delete saved copy"),("preview","Preview image"),("search","Search"),("refresh","Show all"),("store","Open stored files"),("relocate","Change storage folder")],
         "quick"=>vec![("open","Open pin"),("app","Choose application"),("new","New website"),("addweb","Pin website"),("remove","Remove pin"),("search","Search"),("refresh","Show all")],
@@ -334,6 +352,7 @@ fn persist_rows(ui:&mut Ui,page:&str,edit:impl FnOnce(&mut Vec<Vec<String>>))->R
         if let Some(widget)=widget {ui.records.insert("clipboard_widget".into(),widget);}
         return Err(e);
     }
+    if page=="quick"{quick::backup::refresh(ui,&previous);}
     Ok(())
 }
 fn import_file(ui:&mut Ui,path:&Path)->Result<(),String>{
@@ -376,12 +395,10 @@ fn run_action(ui:&mut Ui,page:&str,action:&str,card:Option<usize>,visible_page:&
             TRACK.with(|t|t.borrow_mut().type_filter=Some(kind.into()));
             "Filter applied.".into()
         }
-        "rewrite" if page=="clipboard"=>{
+        "editclip"|"plain"|"rewrite" if page=="clipboard"=>{
             let (_,row)=current(ui)?;
-            if get(&row,0)=="image"{return Err("Select clipboard text to rewrite.".into());}
-            ui.navigate("rewrite");
-            crate::activity::set_rewrite_draft(ui,get(&row,1));
-            return Ok("Choose the rewrite you want to send through your Codex CLI.".into());
+            if !matches!(get(&row,0),"text"|"link"){return Err("Select clipboard text or a link.".into());}
+            return edit_clipboard(ui,get(&row,1),action);
         }
         "select"=>{let (_,r)=current(ui)?;detail(ui,page,&r);return Ok(String::new());}
         "search"=>{let query=ui.input().trim().to_lowercase();TRACK.with(|t|{t.borrow_mut().query.insert(page.into(),query);});"Search applied.".into()}

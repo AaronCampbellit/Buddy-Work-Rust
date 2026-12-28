@@ -23,7 +23,8 @@ pub(crate) const OPTIONS:&[(&str,&str,&str,&str)]=&[
     ("fiscalEnd","Fiscal year end","","Last included date (YYYY-MM-DD). Uncheck to clear."),
     ("autostart","Start at sign-in","off","on · off"),("motion","Reduced motion","off","on · off"),
     ("notificationPreview","Notification previews","on","on · off"),("notificationPrivacy","Notification privacy","title","full · title · icon"),
-    ("notificationGrouping","Group notifications","on","on · off"),("notificationDuration","Preview duration","12","Seconds from 10 to 30")];
+    ("notificationGrouping","Group notifications","on","on · off"),("notificationDuration","Preview duration","12","Seconds from 10 to 30"),
+    ("clipboardEditor","Default clipboard editor","Text editor","Text editor · AI Rewrite")];
 pub fn actions(page:&str)->Vec<(&'static str,&'static str)>{match page{
     "home"=>vec![("notes","Open Notes"),("quick","Quick Access"),("media","Media controls"),("widgets","Timers")],
     "notes"=>vec![("new","New note"),("save","Save"),("pin","Pin / unpin"),("remind","Remind in 5 min"),("search","Search title and body"),("clear-search","Clear search"),("schedule","Schedule date and time"),("remind-custom","Set reminder in minutes"),("dismiss","Dismiss reminder"),("snooze","Snooze 5 minutes"),("attach","Attach clipboard image"),("image","View attached image"),("detach","Remove attached image"),("widget","Show as widget"),("copy","Copy note"),("delete","Delete note"),("undo","Undo deletion"),("discard","Discard unsaved edits")],

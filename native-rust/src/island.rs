@@ -320,7 +320,10 @@ fn region(frame:&Frame)->HRGN {
 pub fn apply_region(hwnd:HWND,frame:&Frame){
     unsafe {
         let mask=region(frame);
-        if !mask.is_null() && SetWindowRgn(hwnd,mask,0)==0{DeleteObject(mask);}
+        // A visible window needs its new margins repainted even where no
+        // child HWND extends past the previous region (e.g. Week to Year).
+        let redraw=windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd);
+        if !mask.is_null() && SetWindowRgn(hwnd,mask,redraw)==0{DeleteObject(mask);}
     }
 }
 pub fn contains(frame:&Frame,x:i32,y:i32)->bool{

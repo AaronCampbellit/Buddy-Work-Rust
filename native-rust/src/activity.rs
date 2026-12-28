@@ -10,12 +10,13 @@ use crate::Ui;
 mod cli;
 pub(crate) mod diagnostics;
 mod update;
+pub(crate) use update::Schedule as UpdateSchedule;
 
 type Outcome = Result<View, String>;
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(crate) struct Transport {pub previous:bool,pub play:bool,pub pause:bool,pub next:bool,pub seek:bool}
 #[derive(Default, Clone)]
-struct View { installer:Option<update::Installer>,saved_update:Option<PathBuf>,rows: Vec<String>, detail: String, status: String, url: Option<String>, media_playing: Option<bool>, transport:Transport, position:i64, duration:i64, privacy: Option<String>, notifications: Option<Vec<(String,String)>> }
+struct View { newer:Option<bool>,installer:Option<update::Installer>,saved_update:Option<PathBuf>,rows: Vec<String>, detail: String, status: String, url: Option<String>, media_playing: Option<bool>, transport:Transport, position:i64, duration:i64, privacy: Option<String>, notifications: Option<Vec<(String,String)>> }
 impl View {
     fn status(value: &str) -> Self { Self { status: value.to_owned(), ..Self::default() } }
 }
@@ -222,13 +223,14 @@ pub fn action(ui: &mut Ui, page: &str, name: &str) -> Result<String,String> {
             }
             "open" => {let dir=ui.profile.join("diagnostics");fs::create_dir_all(&dir).map_err(|e|e.to_string())?;open(&dir.to_string_lossy())}
             "update" => {
-                if !checking_for_update(){state().cache.remove("diagnostics");}
+                if checking_for_update(){return Ok("Already working.".into());}
                 job("diagnostics",update::check)
             }
             "download" => {
+                if checking_for_update(){return Ok("Already working.".into());}
                 let view=state().cache.get("diagnostics").cloned().unwrap_or_default();
                 if let Some(path)=view.saved_update{crate::workspace::reveal_download(&path)?;return Ok(view.status)}
-                if let Some(installer)=view.installer{return job("diagnostics",move||update::download(installer))}
+                if let Some(installer)=view.installer{return job("installer",move||update::download(installer))}
                 open(&view.url.ok_or("Check for an available update first.")?)
             }
             _=>Ok(String::new())
@@ -243,7 +245,10 @@ pub(crate) fn capture_feedback() -> (String, bool) {
     }
     (state.last_capture.clone(), false)
 }
-pub(crate) fn checking_for_update() -> bool { state().busy.contains("diagnostics") }
+pub(crate) fn checking_for_update() -> bool {
+    let s=state();
+    s.busy.contains("diagnostics") || s.busy.contains("installer")
+}
 pub(crate) fn download_caption()->&'static str{
     match state().cache.get("diagnostics"){
         Some(v) if v.saved_update.is_some()=>"Show in folder",
@@ -253,10 +258,8 @@ pub(crate) fn download_caption()->&'static str{
 }
 pub(crate) fn update_feedback() -> (String, Option<String>) {
     let s = state();
-    if s.busy.contains("diagnostics") {
-        let downloading=s.cache.get("diagnostics").is_some_and(|v|v.installer.is_some());
-        return (if downloading{"Downloading and verifying…"}else{"Checking for updates…"}.into(), None);
-    }
+    if s.busy.contains("installer") { return ("Downloading and verifying…".into(), None); }
+    if s.busy.contains("diagnostics") { return ("Checking for updates…".into(), None); }
     s.cache.get("diagnostics").map(|view| (view.status.clone(), view.url.clone())).unwrap_or_default()
 }
 pub(crate) fn rewrite_feedback()->String{
@@ -264,6 +267,7 @@ pub(crate) fn rewrite_feedback()->String{
     if s.busy.contains("rewrite"){return "Waiting for the Codex CLI…".into()}
     s.cache.get("rewrite").map(|view|view.status.clone()).unwrap_or_default()
 }
+pub(crate) fn rewrite_installed()->bool { cli::find().is_some() }
 pub(crate) fn rewrite_busy()->bool{state().busy.contains("rewrite")}
 pub fn set_rewrite_draft(ui:&mut Ui,text:&str) {
     ui.set_input(&setting(ui,"rewrite-instruction",""));
@@ -311,6 +315,7 @@ fn report(folder:&Path,samples:&[String])->Result<String,String> {
     Ok("Saved 15 samples to the local diagnostics folder.".into())
 }
 pub fn tick(ui: &mut Ui) {
+    update::poll(ui);
     let (poll,mut completed,capturing)={
         let mut s=state();
         let privacy=setting(ui,"notificationPrivacy","title");
@@ -354,6 +359,19 @@ pub fn tick(ui: &mut Ui) {
         }
         let success=result.is_ok();
         let mut view=result.unwrap_or_else(|e|View::status(&e));
+        if key=="diagnostics" { update::checked(ui,view.newer); }
+        let key=if key=="installer"{"diagnostics"}else{key};
+        // Keep the last usable action on transient failures and keep a
+        // verified download when a new check finds the same release.
+        if key=="diagnostics" {
+            if let Some(old)=state().cache.get(key) {
+                if view.newer.is_none() && view.saved_update.is_none() && (old.newer==Some(true) || old.saved_update.is_some()) {
+                    view=View{status:view.status,..old.clone()};
+                } else if view.newer==Some(true) && view.url==old.url && old.saved_update.as_ref().is_some_and(|p|p.is_file()) {
+                    view.saved_update=old.saved_update.clone();
+                }
+            }
+        }
         let mut toast=None;
         let mut source_text=None;
         let home_media=key=="media" && matches!(ui.page,"home"|"media") && ui.expanded;

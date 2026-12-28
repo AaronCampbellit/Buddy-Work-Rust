@@ -33,7 +33,11 @@ fn values(ui:&Ui)->[String;9]{
     let pinned=INTERACTION.with(|i|i.borrow().pinned);
     [format!("{} sec",core::setting(ui,"hide","5")),display,placement.into(),
      core::setting(ui,"open","hover").into(),format!("{} sec",core::setting(ui,"retention","15")),
-     core::setting(ui,"theme","system").into(),if pinned{"On"}else{"Off"}.into(),"All settings".into(),"All actions".into()]
+     core::setting(ui,"theme","system").into(),if pinned{"On"}else{"Off"}.into(),if ui.updates.available{"Update available"}else{"All settings"}.into(),"All actions".into()]
+}
+pub(crate) fn refresh_badge(ui:&Ui){
+    let h=ACTIVE.get();
+    if !h.is_null(){unsafe{refresh(h,ui);}}
 }
 unsafe fn refresh(h:HWND,ui:&Ui){
     for (i,value) in values(ui).iter().enumerate(){
@@ -95,6 +99,7 @@ unsafe fn draw(d:&DRAWITEMSTRUCT,ui:&Ui){
     }
     if id!=DURATION{
         chrome::icon(d.hDC,mid-p(9),p(9),p(18),TILES[i].1,accent,face);
+        if id==8 && ui.updates.available{chrome::update_badge(d.hDC,mid+p(9),p(9),p(5),face);}
         chrome::text(d.hDC,chrome::rect(0,p(28),rect.right,p(20)),TILES[i].0,ui.dialog_font(),ink,center);
     }
     if id!=1{
@@ -122,7 +127,7 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,wp:usize,lp:isize)->isize{
             crate::with_ui(|ui|match wp{
                 1=>{dismiss();hide_temporarily(ui);}
                 7=>{let pinned=INTERACTION.with(|i|{let mut s=i.borrow_mut();s.pinned=!s.pinned;s.pinned});dismiss();if pinned{expand(ui,true);}}
-                8=>{dismiss();expand(ui,true);ui.select_workspace("settings");}
+                8=>{dismiss();expand(ui,true);ui.select_settings();}
                 9=>{let mut r=RECT::default();GetWindowRect(h,&mut r);dismiss();show_menu(ui,POINT{x:r.left,y:r.top});}
                 BLACKOUT=>{dismiss();blackout::show(ui);}
                 _=>edit(h,wp,ui),

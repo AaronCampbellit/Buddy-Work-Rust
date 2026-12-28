@@ -43,9 +43,14 @@ impl Ui {
     fn current_tab(&self)->&str {
         match self.page {
             "files"|"downloads"=>"quick",
-            "markup"|"ocr"|"rewrite"=>"clipboard",
+            "markup"|"ocr"|"rewrite"|"text-editor"=>"clipboard",
             page=>page,
         }
+    }
+    pub(crate) fn refresh_update_badge(&self) {
+        self.update_header_names();
+        unsafe { InvalidateRect(self.header[3],std::ptr::null(),0); }
+        crate::shell::quick::refresh_badge(self);
     }
     fn update_header_names(&self) {
         // Native buttons expose their window text through the Windows
@@ -53,6 +58,16 @@ impl Ui {
         let tabs=self.tabs.iter().zip(TABS.iter()).map(|(h,(page,name,_))|(h,*name,self.current_tab()==*page));
         let tools=self.header.iter().zip(HEADER.iter()).map(|(h,(page,name,_))|(h,*name,self.current_header_page()==*page));
         for (button,name,active) in tabs.chain(tools) {
+            if *button==self.header[3] {
+                let label=match (self.updates.available,active) {
+                    (true,true)=>"Settings, update available, current page",
+                    (true,false)=>"Settings, update available",
+                    (false,true)=>"Settings, current page",
+                    (false,false)=>"Settings",
+                };
+                caption(*button,label);
+                continue;
+            }
             let key=windows_sys::w!("BuddyCurrentTool");
             unsafe {
                 let was_active=!GetPropW(*button,key).is_null();
@@ -144,7 +159,7 @@ impl Ui {
     }}
     fn related(&self)->&'static [&'static str] {match self.page{
         "quick"|"files"|"downloads"=>&["quick","files","downloads"],
-        "clipboard"|"markup"|"ocr"|"rewrite"=>&["clipboard","markup","ocr","rewrite"],
+        "clipboard"|"markup"|"ocr"|"rewrite"|"text-editor"=>&["clipboard","markup","ocr","rewrite"],
         "audio"|"camera"|"studio"|"media"=>&["audio","camera","studio","media"],
         "settings"|"diagnostics"=>&["settings","diagnostics"],_=>&[]
     }}
@@ -180,7 +195,7 @@ impl Ui {
             if action.0=="notifications"{notification_popup::toggle(self)}
             else{
                 if !self.expanded{crate::shell::expand(self,true);}
-                self.select_workspace(action.0);
+                if action.0=="settings"{self.select_settings();}else{self.select_workspace(action.0);}
             }
             return true
         }
@@ -677,7 +692,13 @@ impl Ui {
             let marker=rect(r.left+(tw-p(10))/2,r.bottom-p(4),p(10),p(2).max(1));
             fill(dc,marker,color);
         }
-        if icon_only {if let Some(g)=glyph{icon(dc,r.left+(tw-size)/2,r.top+(th-size)/2,size,g,color,face);}return true}
+        if icon_only {
+            if let Some(g)=glyph{icon(dc,r.left+(tw-size)/2,r.top+(th-size)/2,size,g,color,face);}
+            if di.hwndItem==self.header[3] && self.updates.available {
+                chrome::update_badge(dc,r.right-p(6),r.top+p(6),p(5),face);
+            }
+            return true
+        }
         let text_width=chrome::width(dc,&name,font);
         let block=(text_width+if glyph.is_some(){size+p(6)}else{0}).min(tw-p(8));
         let mut x=r.left+if left{p(10)}else{(tw-block)/2};

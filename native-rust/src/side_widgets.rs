@@ -324,7 +324,7 @@ impl Strip{
                     rich.note_layout(true,crate::chrome::rect(p(s.x),y,p(s.w),(b.h-y-p(20)).max(1)),(100.0*self.scale/dpi).round() as _,self.palette,13);
                     continue;
                 }}
-                let x=if s.id==503 && card.data.kind!="image"{305}else{s.x};
+                let x=if s.id==503 && card.data.kind=="text"{305}else{s.x};
                 MoveWindow(h,p(x),y,p(s.w),p(s.h),0);
                 if s.id==502{
                     let rounded=CreateRoundRectRgn(0,0,p(s.w)+1,p(s.h)+p(15),p(26),p(26));
@@ -380,8 +380,8 @@ fn button<'a>(c:&Card,s:Spec)->(&'a str,bool){
 
         505=>(if d.pinned{"Unpin"}else{"Pin"},true),
         502=>(match d.kind.as_str(){"image"=>"Copy image","link"=>"Open link",_=>"Copy text"},true),
-        503=>(match d.kind.as_str(){"image"=>"Open image","link"=>"Copy link",_=>"Rewrite text"},true),
-        504=>(if d.kind=="image"{"Save PNG"}else{""},d.kind=="image"),
+        503=>(match d.kind.as_str(){"image"=>"Open image","link"=>"Copy link",_=>"Edit text"},true),
+        504=>(if d.kind=="image"{"Save PNG"}else{"Edit link"},d.kind=="image"||d.kind=="link"),
         506=>(s.label,!d.pinned),508=>(if d.kind=="image"{""}else{s.label},d.kind!="image"),
         _=>(s.label,true),
     }
@@ -630,7 +630,7 @@ unsafe fn draw_clip_item(strip:&Strip,card:&Card,d:&DRAWITEMSTRUCT){
     let face=if pinned{chrome::mix(field,accent,30)}else if hot&&enabled{chrome::mix(field,ink,14)}else{field};
     let color=if !enabled{chrome::mix(field,muted,94)}else if pinned{accent}else if hot{ink}else{muted};
     fill(dc,r,field,0);panel(dc,r,face,if focus{accent}else{face},p(6));
-    let glyph=match id{503 if card.data.kind=="link"=>Icon::Clipboard,503 if card.data.kind=="text"=>Icon::Pencil,503=>Icon::External,504=>Icon::Save,505=>Icon::Pin,_=>Icon::Close};
+    let glyph=match id{503 if card.data.kind=="link"=>Icon::Clipboard,503 if card.data.kind=="text"=>Icon::Pencil,503=>Icon::External,504 if card.data.kind=="link"=>Icon::Pencil,504=>Icon::Save,505=>Icon::Pin,_=>Icon::Close};
     chrome::icon(dc,(r.w-p(14))/2,(r.h-p(14))/2,p(14),glyph,color,face);
 }
 
@@ -1147,15 +1147,15 @@ fn action(ui:&mut Ui,event:Event)->Result<String,String>{
             let item=clip_row(ui).ok_or("The clipboard widget is gone.")?;
             let kind=get(item,0);
             let key=match event.id{
-                502 if kind=="link"=>"open",502=>"copy",503 if kind=="link"=>"copy",503 if kind=="text"=>"rewrite",503=>"open",
-                504=>"save",505=>"pin",506=>"remove",507=>"hide",509 if kind=="image"=>"open",_=>return Ok(String::new()),
+                502 if kind=="link"=>"open",502=>"copy",503 if kind=="link"=>"copy",503 if kind=="text"=>"editclip",503=>"open",
+                504 if kind=="link"=>"editclip",504=>"save",505=>"pin",506=>"remove",507=>"hide",509 if kind=="image"=>"open",509=>"editclip",_=>return Ok(String::new()),
             };
             if key=="hide"{
                 let old=ui.records.remove("clipboard_widget").ok_or("The clipboard widget is gone.")?;
                 if let Err(e)=ui.save(){ui.records.insert("clipboard_widget".into(),old);return Err(e);}
                 return Ok("Clipboard card hidden.".into());
             }
-            if key=="rewrite"{shell::expand_from_side(ui);}
+            if key=="editclip"{shell::expand_from_side(ui);}
             workspace::widget_action(ui,key)
         }
         _=>Err("Unknown widget control.".into())

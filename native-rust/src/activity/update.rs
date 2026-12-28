@@ -1,6 +1,73 @@
 use super::{Outcome,View};
 use std::ffi::c_void;
 use windows::{Foundation::Uri, core::HSTRING};
+use crate::{storage::Records, Ui};
+use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
+
+// A different build (including a preview with the same version) needs a
+// fresh comparison. Never persist download URLs or installer instructions.
+const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "/", env!("BUDDY_BUILD_SECONDS"));
+const HISTORY: &str = "update_checks";
+
+#[derive(Default)]
+pub(crate) struct Schedule {
+    last: u32,
+    pub(crate) available: bool,
+}
+
+impl Schedule {
+    pub(crate) fn load(records: &Records) -> Self {
+        let Some(row) = records.get(HISTORY).and_then(|rows| rows.first()) else { return Self::default() };
+        if row.first().is_none_or(|id| id != BUILD) { return Self::default(); }
+        Self {
+            last: row.get(1).and_then(|v| v.parse().ok()).unwrap_or(0),
+            available: row.get(2).is_some_and(|v| v == "1"),
+        }
+    }
+
+    // Catch up to the latest due time after sleep or a late start. Use
+    // local calendar dates so daylight saving changes don't shift the hours.
+    fn due(&self, time: SYSTEMTIME) -> Option<u32> {
+        let hour = match time.wHour { 0..=8 => return None, 9..=12 => 9, _ => 13 };
+        let date = time.wYear as u32 * 10000 + time.wMonth as u32 * 100 + time.wDay as u32;
+        let slot = date * 100 + hour;
+        (slot > self.last).then_some(slot)
+    }
+}
+
+pub(super) fn poll(ui: &mut Ui) {
+    if ui.isolated || ui.locked || ui.paused { return; }
+    let mut time = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut time); }
+    poll_at(ui, time, check);
+}
+
+fn poll_at(ui: &mut Ui, time: SYSTEMTIME, check: fn() -> Outcome) {
+    let Some(slot) = ui.updates.due(time) else { return };
+    // A manual check already running satisfies this slot. Wait for an
+    // installer download to finish before trying to use its worker.
+    if super::state().busy.contains("installer") { return; }
+    ui.updates.last = slot;
+    if !super::checking_for_update() {
+        let _ = super::job("diagnostics", check);
+        if matches!(ui.page, "settings" | "diagnostics") { ui.layout(); }
+    }
+}
+
+pub(super) fn checked(ui: &mut Ui, result: Option<bool>) {
+    if let Some(available) = result {
+        if ui.updates.available != available {
+            ui.updates.available = available;
+            ui.refresh_update_badge();
+        }
+    }
+    let history = vec![vec![BUILD.into(), ui.updates.last.to_string(), u8::from(ui.updates.available).to_string()]];
+    if ui.records.get(HISTORY) != Some(&history) {
+        ui.records.insert(HISTORY.into(), history);
+        // Keep the in-memory schedule even if this profile is read-only.
+        let _ = ui.save();
+    }
+}
 
 type H = *mut c_void;
 #[link(name="winhttp")]
@@ -128,9 +195,9 @@ fn compare(version: &str, download: String, current: &str) -> Outcome {
     let latest = order(version).ok_or("Invalid release version.")?;
     let installed = order(current).ok_or("Invalid build version.")?;
     if latest > installed {
-        Ok(View { url: Some(download), status: format!("Buddy {version} is available."), ..Default::default() })
+        Ok(View { newer: Some(true), url: Some(download), status: format!("Buddy {version} is available."), ..Default::default() })
     } else {
-        Ok(View::status(&format!("Buddy {current} is up to date.")))
+        Ok(View { newer: Some(false), ..View::status(&format!("Buddy {current} is up to date.")) })
     }
 }
 
@@ -151,7 +218,7 @@ fn github_update(releases:Releases,current:&str,built:&str)->Outcome{
         None=>format!("https://github.com/{REPO}/releases/tag/{tag}"),
     };
     let mut view=if release.preview(){
-        View{url:Some(link),status:format!("Buddy preview {tag} is available."),..Default::default()}
+        View{newer:Some(true),url:Some(link),status:format!("Buddy preview {tag} is available."),..Default::default()}
     }else{compare(tag.trim_start_matches('v'),link,current)?};
     if let (Some(url),Some(asset))=(&view.url,asset){
         if let (Some(digest),Some(size))=(&asset.digest,asset.size){
@@ -226,10 +293,14 @@ fn resolve_release(release:Result<Releases,String>,current:&str,built:&str)->Out
         Ok(releases)=>github_update(releases,current,built),
         Err(api)=>feed_check(current,|endpoint,asset|{
             get(&url(endpoint)?,if asset{64*1024}else{2*1024*1024},asset)
-        }).or_else(|feed|Ok(View{
-            status:format!("Could not check GitHub. API failed. {api} Release feed failed. {feed} Choose Open release to check manually."),
-            url:Some(format!("https://github.com/{REPO}/releases")),..Default::default()
-        })),
+        }).or_else(|feed|Ok(manual_fallback(&api,&feed))),
+    }
+}
+
+fn manual_fallback(api:&str,feed:&str)->View {
+    View {
+        status:format!("Could not check GitHub. API failed. {api} Release feed failed. {feed} Choose Open release to check manually."),
+        url:Some(format!("https://github.com/{REPO}/releases")),..Default::default()
     }
 }
 
@@ -273,6 +344,90 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
+    fn local(day: u16, hour: u16, minute: u16) -> SYSTEMTIME {
+        SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: day, wHour: hour, wMinute: minute, ..Default::default() }
+    }
+
+    #[test]
+    fn schedule_uses_local_nine_and_thirteen_once_per_day() {
+        let mut s = Schedule::default();
+        assert_eq!(s.due(local(28,8,59)), None);
+        s.last = s.due(local(28,9,0)).unwrap();
+        assert_eq!(s.due(local(28,9,0)), None);
+        assert_eq!(s.due(local(28,12,59)), None);
+        s.last = s.due(local(28,13,0)).unwrap();
+        assert_eq!(s.due(local(28,23,59)), None);
+        assert_eq!(s.due(local(28,11,0)), None);
+        assert_eq!(s.due(local(29,8,59)), None);
+        assert_eq!(s.due(local(29,10,15)), Some(2026122909));
+        assert_eq!(s.due(local(29,17,0)), Some(2026122913));
+        let mut history = Records::new();
+        history.insert(HISTORY.into(),vec![vec!["previous build".into(),s.last.to_string(),"1".into()]]);
+        let fresh = Schedule::load(&history);
+        assert!(!fresh.available);
+        assert_eq!(fresh.due(local(28,13,0)),Some(s.last));
+    }
+
+    #[test]
+    fn release_page_fallback_does_not_indicate_an_update() {
+        let fallback = manual_fallback("rate limited","offline");
+        assert!(fallback.url.is_some());
+        assert_eq!(fallback.newer,None);
+        assert_eq!(compare("2.0.0","link".into(),"1.9.0").unwrap().newer,Some(true));
+        assert_eq!(compare("2.0.0","link".into(),"2.0.0").unwrap().newer,Some(false));
+    }
+
+    #[test]
+    #[ignore="isolated Windows desktop and synthetic update responses"]
+    fn scheduled_update_badge_and_restart() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem,SendMessageW,BM_CLICK};
+        use crate::{activity::{state,tick},island_capture_test::{render,with_workflow_window}};
+        with_workflow_window(|dir,hwnd|unsafe{
+            let gear=GetDlgItem(hwnd,183);
+            let badge_pixels=||{
+                let mut r=windows_sys::Win32::Foundation::RECT::default();
+                windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(gear,&mut r);
+                render(gear,r).pixels().filter(|p|p[0]==239 && p[1]==64 && p[2]==64).count()
+            };
+            assert_eq!(badge_pixels(),0);
+            crate::with_ui(|ui|{
+                state().busy.insert("installer");
+                poll_at(ui,local(28,9,0),||Err("unexpected".into()));
+                assert_eq!(ui.updates.last,0);
+                state().busy.remove("installer");
+                poll_at(ui,local(28,9,1),||compare("2.0.0","https://example.org/".into(),"1.0.0"));
+                assert!(super::super::checking_for_update());
+                for _ in 0..200 {
+                    if !state().done.is_empty(){break}
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                tick(ui);
+                assert!(ui.updates.available);
+                let saved=Schedule::load(&crate::storage::load(dir).unwrap());
+                assert!(saved.available);
+                assert_eq!(saved.due(local(28,12,59)),None);
+                assert!(saved.due(local(28,13,0)).is_some());
+                poll_at(ui,local(28,10,0),||Err("duplicate".into()));
+                assert!(!super::super::checking_for_update());
+            });
+            assert!(badge_pixels()>0);
+            assert!(crate::ui::window_text(gear,100).contains("update available"));
+            SendMessageW(gear,BM_CLICK,0,0);
+            crate::with_ui(|ui|{
+                assert_eq!(ui.page,"settings");
+                state().done.push_back(("diagnostics",Err("offline".into())));
+                tick(ui);
+                assert!(ui.updates.available);
+                assert!(super::super::update_feedback().1.is_some());
+                state().done.push_back(("diagnostics",compare("2.0.0","link".into(),"2.0.0")));
+                tick(ui);
+                assert!(!ui.updates.available);
+            });
+            assert_eq!(badge_pixels(),0);
+            assert!(!crate::ui::window_text(gear,100).contains("update available"));
+        });
+    }
+
     fn github(tag: &str, draft: bool, names: &[&str]) -> Value {
         let assets = names.iter().map(|name| json!({"name": name, "state": "uploaded"})).collect::<Vec<_>>();
         json!({"tag_name": tag, "draft": draft, "assets": assets})
@@ -290,6 +445,7 @@ mod tests {
         assert!(check("2.1.0","").url.is_none());
         assert!(check("2.0.0",&format!("{}  other.exe","a".repeat(64))).installer.is_none());
         let view=check("2.0.0",&format!("{}  Buddy-Setup-x64.exe","a".repeat(64)));
+        assert_eq!(view.newer, Some(true));
         assert!(view.url.unwrap().ends_with("v2.1.0-beta.10"));
         assert!(!verified(&view.installer.unwrap(),b"wrong"));
     }

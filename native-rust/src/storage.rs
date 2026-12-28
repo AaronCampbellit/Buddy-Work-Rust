@@ -92,15 +92,22 @@ fn protect(input:&[u8], encrypt:bool)->Result<Vec<u8>,String>{
 }
 
 pub fn write_protected(path:&Path,bytes:&[u8])->Result<(),String>{
-    let encrypted=protect(bytes,true)?;
+    write_atomic(path,&protect(bytes,true)?,true)
+}
+
+// Publish only after the entire file is flushed. New backups must never
+// replace an existing copy, even if two names happen to collide.
+pub(crate) fn write_atomic(path:&Path,bytes:&[u8],replace:bool)->Result<(),String>{
     let dir=path.parent().ok_or("Invalid storage location.")?;
     fs::create_dir_all(dir).map_err(|e|e.to_string())?;
     let tmp=dir.join(format!(".buddy-{}-{}.tmp",std::process::id(),SEQUENCE.fetch_add(1,Ordering::Relaxed)));
     let mut out=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e|e.to_string())?;
     let result=(||{
-        out.write_all(&encrypted).and_then(|_|out.sync_all()).map_err(|e|e.to_string())?;
+        out.write_all(bytes).and_then(|_|out.sync_all()).map_err(|e|e.to_string())?;
         drop(out);
-        unsafe{MoveFileExW(&HSTRING::from(tmp.as_os_str()),&HSTRING::from(path.as_os_str()),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)}.map_err(|e|e.to_string())
+        let mut flags=MOVEFILE_WRITE_THROUGH;
+        if replace{flags|=MOVEFILE_REPLACE_EXISTING;}
+        unsafe{MoveFileExW(&HSTRING::from(tmp.as_os_str()),&HSTRING::from(path.as_os_str()),flags)}.map_err(|e|e.to_string())
     })();
     if result.is_err(){let _=fs::remove_file(tmp);}
     result

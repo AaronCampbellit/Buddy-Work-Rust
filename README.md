@@ -4,11 +4,18 @@
 
 Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the tray icon and choose **Workspaces** to open a page.
 
-**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.65 release notes and checksums][release]
+**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.66 release notes and checksums][release]
 
 Quit Buddy before running `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`.
 
 [Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
+
+## Changes in beta.66
+
+- **Quick Access** can save and restore website links. In **Settings → Saved files**, save a dated copy or turn on automatic backup. The JSON files contain names and full URLs in plain text, so choose a private folder.
+- **Clipboard** opens text and links in a local editor. With the Codex CLI installed, choose your default editor in **Settings → AI Rewrite**.
+- **Updates** are checked daily at 9 AM and 1 PM local time. A red dot on Settings means an update is available.
+- **Calendar** now resizes the island and its rounded edges together when switching to Year view.
 
 ## Agent Mode blackout in beta.65
 
@@ -73,7 +80,7 @@ Buddy uses a blue folded B with a pill-shaped island in the notification area an
 
 ## What changed in beta.59
 
-Buddy retries tray registration at sign-in and after Explorer restarts. You can scroll anywhere over a Home note card and right-click clipboard text to edit a draft in Rewrite.
+Buddy retries tray registration at sign-in and after Explorer restarts. You can scroll anywhere over a Home note card and right-click clipboard text or a link to edit a draft.
 
 Right-click the island header for quick settings. Choose a duration below **Hide Buddy**, then click **Hide Buddy** to start it. **Remember** sets a separate timer for returning to your workspace. Reopen within 15 seconds by default to resume your note or image. Choose **Off** to start at Home every time. **More** opens the full command menu.
 
@@ -143,6 +150,14 @@ In **Quick Access**, choose **+ App** to browse for a Windows application, drop 
 
 Drag any card onto another to change its position. You can also focus a card and press **Ctrl+Left** or **Ctrl+Right**, or open **…** for move options. When you filter or search the shelf, moving a card leaves hidden items in place. Use **… → Edit shortcut** to rename an app or link or change its destination.
 
+To back up your websites, go to **Settings → Saved files → Quick Access links**. You can also right-click an empty area of the shelf and choose **Quick Access link backups…**.
+
+- **Save a copy** creates a dated JSON file with your website names and full URLs in shelf order. Later edits leave that copy intact.
+- **Automatic backup → Turn on** creates a separate file and updates it as you add, edit, move or remove links. Turning it off keeps the last file.
+- **Restore links…** lets you pick a backup from any folder, including after reinstalling Buddy. Buddy adds missing websites and keeps your existing pins and names. If the 16-shortcut limit would be exceeded, make space and try again.
+
+These files contain plain text. Choose a private, backed-up location with **Change folder** to protect against losing your device. Use **Open folder** to find the copies. App shortcuts and files stay separate.
+
 Filter the shelf to **Files** to see linked originals and saved copies. **Downloads** shows recent files with their sizes and actions to open them or reveal them in Explorer. Choosing **Delete saved copy** moves the Buddy-managed copy to the Windows Recycle Bin.
 
 <p>
@@ -158,6 +173,10 @@ Open a clipboard image in **Image markup**. Hover over a tool or color swatch to
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/markup-library.png"><img src="docs/screenshots/markup-library.png" width="390" alt="Image markup with the clipboard image selected and controls to choose an image, open the editor or save a PNG"></a>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/markup-annotated.png"><img src="docs/screenshots/markup-annotated.png" width="390" alt="Image editor with the rectangle tool selected and the meeting details outlined in blue"></a>
 </p>
+
+Right-click a text or link card in **Clipboard**, or select its pencil. **Text editor** opens a local draft. Choose **Copy text** to put your edits on the clipboard or **Save as new** to keep a separate item in history. Your original stays intact. Clicking the card itself still copies text or opens a link.
+
+With the Codex CLI installed, choose **Settings → AI Rewrite → Default clipboard editor** to open either **Text editor** or **AI Rewrite** from the pencil and right-click actions. Buddy falls back to Text editor whenever it cannot find the CLI. Opening a draft never sends it for rewriting.
 
 **Read image text** recognizes words locally and lets you copy the result. **AI Rewrite** lets you choose a tone and review the source before sending it through your separately installed Codex CLI.
 
@@ -236,7 +255,7 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
 
 ## Settings and diagnostics
 
-**General** includes launch at login, the optional Classic Outlook calendar, performance capture, and update checks. Choose **Check now** to look for a newer GitHub release. If the GitHub API fails, Buddy checks the public release feed for versioned builds. **Download installer** verifies the SHA-256 digest before saving to Downloads. It enforces a size limit and checks the exact size whenever GitHub supplies it. Choose **Show in folder** to find the installer and run it when ready. **Open release** opens the browser when a verified download is unavailable.
+**General** includes launch at login, the optional Classic Outlook calendar, performance capture, and update checks. Buddy checks for updates at **9 AM** and **1 PM** local time. If it was closed, paused, locked or asleep, it checks once for the latest missed time that day when it resumes. A red dot on the Settings gear means a newer release is available. Select the gear to see the update controls, or choose **Check now** at any time. Downloads and installation are manual. If the GitHub API fails, Buddy checks the public release feed for versioned builds. **Download installer** verifies the SHA-256 digest before saving to Downloads. It enforces a size limit and checks the exact size whenever GitHub supplies it. Choose **Show in folder** to find the installer and run it when ready. **Open release** opens the browser when a verified download is unavailable.
 
 **Appearance** lets you set custom colors, order the tabs, and adjust motion and scale. Island scale runs from 75% to 175% in 5-percentage-point steps.
 
@@ -252,7 +271,7 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/settings-notifications.png"><img src="docs/screenshots/settings-notifications.png" width="390" alt="Notification preferences with preview, privacy, grouping and duration controls"></a>
 </p>
 
-**AI Rewrite** manages CLI sign-in and rewrite preferences. **Saved files** opens the shelf or changes where Buddy stores its copies.
+**AI Rewrite** manages CLI sign-in and rewrite preferences. **Saved files** opens the shelf, changes where Buddy stores copies, and lets you back up or restore Quick Access links.
 
 <p>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/settings-rewrite.png"><img src="docs/screenshots/settings-rewrite.png" width="390" alt="AI Rewrite settings with CLI sign-in and connection status"></a>
@@ -302,9 +321,9 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.65/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.65/Buddy-Portable-x64.zip
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.66/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.66/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.65
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.66
 
 [pages-video]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Workspaces.mp4

@@ -149,8 +149,15 @@ pub fn position(ui:&mut Ui){
     INTERACTION.with(|i|{let mut state=i.borrow_mut();state.last_widgets=widgets;state.last_compact_size=compact_size;});
     unsafe{
         let mut old=RECT::default();GetWindowRect(ui.hwnd.0,&mut old);
-        if !island::same_rect(old,host){SetWindowPos(ui.hwnd.0,HWND_TOPMOST,host.left,host.top,host.right-host.left,
-            host.bottom-host.top,SWP_NOACTIVATE|SWP_NOOWNERZORDER);}
+        if !island::same_rect(old,host){
+            let mut flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+            // The prior rounded bottom is inside the new Year grid. Do not
+            // copy the clipped client pixels across a calendar resize.
+            if ui.page=="calendar" && old.bottom-old.top!=host.bottom-host.top {
+                flags|=SWP_NOCOPYBITS;
+            }
+            SetWindowPos(ui.hwnd.0,HWND_TOPMOST,host.left,host.top,host.right-host.left,host.bottom-host.top,flags);
+        }
     }
     crate::note_preview::validate(ui);
     if island::needs_tick() && reduce_motion(ui){

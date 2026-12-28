@@ -14,7 +14,7 @@ pub(super) fn model_id(s:&str)->bool {
     (1..=100).contains(&s.len()) && s.as_bytes()[0].is_ascii_alphanumeric() && s.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 pub(super) fn effort(s:&str)->bool {matches!(s,"low"|"medium"|"high"|"xhigh"|"max"|"ultra")}
-fn find() -> Option<PathBuf> {
+pub(super) fn find() -> Option<PathBuf> {
     let paths=std::env::var_os("PATH").unwrap_or_default();
     let npm=std::env::var_os("APPDATA").map(|p|PathBuf::from(p).join("npm"));
     for root in std::env::split_paths(&paths).chain(npm).filter(|p|p.is_absolute()) {

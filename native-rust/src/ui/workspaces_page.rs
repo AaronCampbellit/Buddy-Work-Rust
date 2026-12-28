@@ -110,7 +110,7 @@ impl Card{
     fn actions(&self)->Vec<(&'static str,Symbol,&'static str)>{
         match (self.section,self.kind.as_str()){
             ("clipboard",kind)=>{
-                let mut result=match kind{"Image"=>vec![("markup",Symbol::Image,"Open image"),("save",Symbol::Save,"Save image")],"Link"=>vec![("copy",Symbol::Copy,"Copy link")],_=>vec![("rewrite",Symbol::Pencil,"Rewrite text")]};
+                let mut result=match kind{"Image"=>vec![("markup",Symbol::Image,"Open image"),("save",Symbol::Save,"Save image")],"Link"=>vec![("copy",Symbol::Copy,"Copy link"),("editclip",Symbol::Pencil,"Edit link")],_=>vec![("editclip",Symbol::Pencil,"Edit text")]};
                 result.push(("pin",Symbol::Pin,if self.pinned{"Unpin item"}else{"Pin item"}));result.push(("remove",Symbol::Trash,"Remove item"));
                 if kind=="Text"{result.push(("menu",Symbol::More,"More actions"));}
                 result
@@ -523,7 +523,7 @@ impl Ui{
             let action=if code==CONTEXT{
                 match (card.section,card.kind.as_str(),part){
                     ("clipboard","Image",_)=>"markup",
-                    ("clipboard","Text",0)=>"rewrite",
+                    ("clipboard","Text"|"Link",0)=>"editclip",
                     _=>"menu",
                 }
             }else if part==0{
@@ -536,7 +536,11 @@ impl Ui{
                     "downloads"=>vec![("open","Open download"),("reveal","Show in folder"),("copypath","Copy path"),("preview","Preview"),("remove","Remove from history")],
                     _=>{let mut v=vec![("copy","Copy"),("widget","Show on widget"),("unwidget","Hide widget"),("pin","Pin / unpin")];
                         if card.kind=="Image"{v.extend([("markup","View and edit image"),("ocr","Recognize text"),("save","Export PNG")]);}
-                        else if card.kind=="Link"{v.push(("open","Open link"))}else{v.push(("rewrite","Rewrite text"))}
+                        else {
+                            if card.kind=="Link"{v.push(("open","Open link"))}
+                            v.push(("plain","Text editor"));
+                            if activity::rewrite_installed(){v.push(("rewrite","AI Rewrite"))}
+                        }
                         if !card.pinned{v.push(("remove","Remove item"))}v},
                 };
                 if shelf(page){
@@ -566,12 +570,14 @@ impl Ui{
             let options:&[(&str,&str)]=match page{
                 "clipboard"=>&[("capture","Read current clipboard"),("unwidget","Hide clipboard widget"),("markup","Image markup"),("ocr","Read image text"),("rewrite","AI Rewrite")],
                 "downloads"=>&[("refresh","Refresh downloads"),("quick","Back to Quick Access")],
-                _=>&[("copyfile","Save a file copy"),("copyfolder","Save a folder copy"),("addpath","Link a typed path"),("store","Open saved files"),("relocate","Change storage folder"),("downloads","Downloads")],
+                _=>&[("copyfile","Save a file copy"),("copyfolder","Save a folder copy"),("addpath","Link a typed path"),("linkSettings","Quick Access link backups…"),("store","Open saved files"),("relocate","Change storage folder"),("downloads","Downloads")],
             };
+            let options=options.iter().filter(|p|p.0!="rewrite"||activity::rewrite_installed()).collect::<Vec<_>>();
             let labels=options.iter().map(|p|p.1.to_string()).collect::<Vec<_>>();
             let anchor=if matches!(id,VIEW|GRID){s.grid.get()}else{s.hwnd(id)};
             if let Some(i)=self.choose(anchor,&labels){let key=options[i].0;
                 match key{"markup"|"ocr"|"rewrite"|"quick"|"downloads"=>self.switch_page(key),
+                    "linkSettings"=>self.open_link_settings(),
                     "addpath"=>s.start_form(false,true,None),
                     _=>{self.dispatch_card(if shelf(page){"files"}else{page},None,key);}
                 }

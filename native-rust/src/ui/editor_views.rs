@@ -1,4 +1,4 @@
-//! In-island image and rewrite actions share the native model, file pickers,
+//! In-island text, image and rewrite actions share the native model, file pickers,
 //! encrypted markup store and OCR workers used by the application.
 use super::*;
 use std::cell::Cell;
@@ -20,11 +20,13 @@ const PASTE:u16=3310;
 const RESET:u16=3311;
 const OPEN:u16=3312;
 const SAVE:u16=3313;
-const LAST:u16=SAVE;
+const DRAFT:u16=3314;
+const SAVE_DRAFT:u16=3315;
+const LAST:u16=SAVE_DRAFT;
 const LABELS:[&str;4]=["Clearer","Shorter","Professional","Custom"];
 const PRESETS:[&str;4]=["clearer","shorter","professional","custom"];
 const LEFT:u32=DT_LEFT|DT_VCENTER|DT_SINGLELINE;
-pub(super) fn handles(page:&str)->bool{matches!(page,"rewrite"|"ocr"|"markup")}
+pub(super) fn handles(page:&str)->bool{matches!(page,"text-editor"|"rewrite"|"ocr"|"markup")}
 
 pub(super) struct EditorViews{
     controls:Vec<Handle>, page:Cell<&'static str>, preset:Cell<usize>, syncing:Cell<bool>,
@@ -33,12 +35,12 @@ impl EditorViews{
     fn new(ui:&Ui)->Self{
         let mut controls=Vec::new();
         for (id,name) in [(BACK,"Back to clipboard"),(TONE,"Tone"),(SUBMIT,"Rewrite"),(CANCEL,"Cancel"),(COPY,"Copy rewrite"),
-            (SOURCE,""),(RESULT,""),(PRESET,""),(OPTIONS,"More actions"),(FILE,"Choose image"),(PASTE,"Clipboard image"),(RESET,"Clear"),(OPEN,"Open editor"),(SAVE,"Save PNG")]{
-            let edit=matches!(id,SOURCE|RESULT|PRESET);
-            let style=match id{SOURCE|RESULT=>(ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN)as u32|WS_VSCROLL,PRESET=>ES_AUTOHSCROLL as u32,_=>BS_OWNERDRAW as u32};
+            (SOURCE,""),(RESULT,""),(PRESET,""),(OPTIONS,"More actions"),(FILE,"Choose image"),(PASTE,"Clipboard image"),(RESET,"Clear"),(OPEN,"Open editor"),(SAVE,"Save PNG"),(DRAFT,""),(SAVE_DRAFT,"Save as new")]{
+            let edit=matches!(id,SOURCE|RESULT|DRAFT|PRESET);
+            let style=match id{SOURCE|RESULT|DRAFT=>(ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN)as u32|WS_VSCROLL,PRESET=>ES_AUTOHSCROLL as u32,_=>BS_OWNERDRAW as u32};
             let h=add(ui.hwnd.0,if edit{"EDIT"}else{"BUTTON"},name,id,WS_TABSTOP|style,0,ui.fonts[0]);
             if !edit{chrome::install_button(h)}else{unsafe{SendMessageW(h,EM_SETLIMITTEXT,if id==PRESET{1000}else{256*1024},0);}}
-            if matches!(id,SOURCE|RESULT){editor_navigation::attach(h);}
+            if matches!(id,SOURCE|RESULT|DRAFT){editor_navigation::attach(h);}
             controls.push(h);show(h,false);
         }
         let pane=Self{controls,page:Cell::new(""),preset:Cell::new(PRESETS.iter().position(|s|*s==core::setting(ui,"rewrite-preset","clearer")).unwrap_or(0)),syncing:Cell::new(false)};
@@ -62,6 +64,20 @@ impl Ui{
         let wraps=unsafe{let dc=GetDC(self.hwnd.0);let measured=chrome::width(dc,&status,self.fonts[0]);ReleaseDC(self.hwnd.0,dc);measured>width};
         (status,if wraps{34}else{17})
     }
+    pub(crate) fn open_text_editor(&mut self,value:&str){
+        self.navigate("text-editor");
+        if self.page!="text-editor"{return}
+        let pane=self.editor_views.get_or_init(||EditorViews::new(self));
+        let draft=pane.h(DRAFT);
+        label(draft,value);
+        self.update_draft_actions(pane);
+        crate::shell::focus(draft);
+    }
+    fn update_draft_actions(&self,pane:&EditorViews){
+        self.update_editor_scrollbar(pane.h(DRAFT));
+        let has_text=unsafe{GetWindowTextLengthW(pane.h(DRAFT))}>0;
+        for id in [COPY,SAVE_DRAFT]{unsafe{EnableWindow(pane.h(id),i32::from(has_text));}}
+    }
     pub(crate) fn editor_rewrite_draft(&self,value:&str){
         if self.page!="rewrite"{return}
         let pane=self.editor_views.get_or_init(||EditorViews::new(self));
@@ -77,6 +93,7 @@ impl Ui{
         if let Some(pane)=self.editor_views.get(){if self.page=="rewrite"{label(pane.h(RESULT),value);}}
     }
     pub(crate) fn editor_escape(&mut self)->bool{
+        if self.page=="text-editor" && self.expanded {self.switch_page("clipboard");return true}
         if self.page!="rewrite"||!self.expanded{return false}
         if activity::rewrite_busy(){self.run_action("cancel")}else{self.switch_page("clipboard")}
         true
@@ -124,7 +141,14 @@ impl Ui{
         };
         let busy=activity::rewrite_busy();
         let caption=|id,name:&str|{let h=pane.h(id);if window_text(h,100)!=name{label(h,name)}};
-        if page=="rewrite"{
+        if page=="text-editor"{
+            caption(COPY,"Copy text");
+            put(BACK,14,8,104,28);
+            put(SAVE_DRAFT,w-190,8,92,28);
+            put(COPY,w-92,8,78,28);
+            put(DRAFT,22,62,w-44,(h-92).max(24));
+            self.update_draft_actions(pane);
+        }else if page=="rewrite"{
             caption(SUBMIT,if window_text(pane.h(RESULT),1).is_empty(){"Rewrite"}else{"Try again"});caption(COPY,"Copy rewrite");caption(TONE,LABELS[pane.preset.get()]);
             put(BACK,14,10,103,28);put(TONE,154,10,96,28);
             let mut x=256;let custom=pane.preset.get()==3;
@@ -165,6 +189,7 @@ impl Ui{
     }
     pub(super) fn editor_tab_stops(&self)->Vec<Handle>{
         let Some(pane)=self.editor_views.get()else{return Vec::new()};
+        if self.page=="text-editor"{return [BACK,SAVE_DRAFT,COPY,DRAFT].map(|id|pane.h(id)).to_vec()}
         let mut result=[BACK,TONE,PRESET,SUBMIT,CANCEL,COPY,OPTIONS,SOURCE,RESULT,FILE,PASTE,OPEN,SAVE,RESET].into_iter().map(|id|pane.h(id)).collect::<Vec<_>>();
         if self.page=="ocr"{result.extend([self.input_box,self.list,self.detail_box])}else if self.page=="markup"{result.push(self.list)}
         result
@@ -177,7 +202,11 @@ impl Ui{
             panel(dc,box_,self.px(6),field,edge);
             text(dc,rect(box_.left,box_.top-self.px(17),box_.right-box_.left,self.px(16)),name,self.fonts[0],muted,LEFT);
         };
-        if self.page=="rewrite"{
+        if self.page=="text-editor"{
+            label_above(s.h(DRAFT),"Text editor",8);
+            text(dc,rect(r.left+self.px(14),r.bottom-self.px(23),r.right-r.left-self.px(28),self.px(18)),
+                &window_text(self.notice,256),self.fonts[0],muted,LEFT);
+        }else if self.page=="rewrite"{
             text(dc,rect(r.left+self.px(123),r.top+self.px(9),self.px(30),self.px(28)),"Tone",self.fonts[0],ink,LEFT);
             label_above(s.h(SOURCE),"Original",8);label_above(s.h(RESULT),"Rewrite",8);
             let width=r.right-r.left-self.px(28);let (status,height)=self.rewrite_footer(width);
@@ -188,7 +217,7 @@ impl Ui{
         }else{label_above(self.list,"Clipboard images",4)}
     }
     pub(super) fn draw_editor_button(&self,di:&DRAWITEMSTRUCT)->bool{
-        let id=di.CtlID as u16;if !(BACK..=LAST).contains(&id)||matches!(id,SOURCE|RESULT|PRESET){return false}
+        let id=di.CtlID as u16;if !(BACK..=LAST).contains(&id)||matches!(id,SOURCE|RESULT|DRAFT|PRESET){return false}
         let (bg,field,ink,accent)=self.appearance;
         let disabled=di.itemState&ODS_DISABLED!=0;let hot=chrome::hovered(di.hwndItem)||di.itemState&ODS_SELECTED!=0;
         let face=if hot&&!disabled{mix(field,ink,15)}else{chrome::control(self.appearance)};let color=if disabled{mix(bg,ink,113)}else{ink};
@@ -208,6 +237,26 @@ impl Ui{
         }
         if !(BACK..=LAST).contains(&id){return false}
         let Some(s)=self.editor_views.get()else{return true};if !handles(self.page)||s.syncing.get(){return true}
+        if self.page=="text-editor" {
+            if id==DRAFT && code==EN_CHANGE as u16 {
+                self.update_draft_actions(s);
+                if unsafe{GetWindowTextLengthW(self.notice)}>0{self.status("");self.layout();}
+            }else if code==BN_CLICKED as u16 {
+                match id {
+                    BACK=>self.switch_page("clipboard"),
+                    SAVE_DRAFT|COPY=>{
+                        let draft=window_text(s.h(DRAFT),256*1024);
+                        let result=if id==COPY {
+                            workspace::copy_editor_text(self,&draft).map(|_|"Copied to clipboard.".into())
+                        }else{workspace::save_clipboard_draft(self,draft)};
+                        self.status(&result.unwrap_or_else(|error|error));
+                        self.layout();
+                    }
+                    _=>{}
+                }
+            }
+            return true
+        }
         if code==EN_CHANGE as u16&&matches!(id,SOURCE|PRESET){
             if id==SOURCE{
                 self.set_detail(&window_text(s.h(SOURCE),256*1024));

@@ -4,6 +4,9 @@ use super::{files, platform, Ui};
 use crate::storage::Records;
 use std::path::Path;
 
+pub(crate) mod backup;
+
+const MAX_PINS: usize = 16;
 pub(crate) type Key = (&'static str, usize);
 
 pub(crate) fn browse(ui: &Ui) -> Result<Option<String>, String> {
@@ -55,6 +58,11 @@ fn web_key(target: &str) -> &str {
     }
 }
 
+fn same_website(old: &str, target: &str) -> bool {
+    let old = website(old).unwrap_or_else(|_| old.to_owned());
+    web_key(&old) == web_key(target)
+}
+
 fn pin(rows: &[Vec<String>], edit: Option<usize>, app: bool, input: &str, name: &str) -> Result<Vec<String>, String> {
     let target = if app {
         let path = Path::new(unquote(input));
@@ -64,7 +72,7 @@ fn pin(rows: &[Vec<String>], edit: Option<usize>, app: bool, input: &str, name: 
         path.to_string_lossy().into_owned()
     } else { website(input.trim())? };
     let kind = if app { "app" } else { "web" };
-    if edit.is_none() && rows.len() >= 16 {
+    if edit.is_none() && rows.len() >= MAX_PINS {
         return Err("You have 16 shortcuts. Remove one to pin another.".into());
     }
     if edit.is_some_and(|i| rows.get(i).and_then(|r| r.get(2)).map(String::as_str) != Some(kind)) {
@@ -76,8 +84,7 @@ fn pin(rows: &[Vec<String>], edit: Option<usize>, app: bool, input: &str, name: 
         let duplicate = if app {
             Path::new(&old.to_lowercase()) == Path::new(&target.to_lowercase())
         } else {
-            let old = website(old).unwrap_or_else(|_| old.clone());
-            web_key(&old) == web_key(&target)
+            same_website(old, &target)
         };
         if duplicate { return Err("Already pinned. Use the card menu to edit this shortcut.".into()); }
     }
@@ -99,7 +106,11 @@ pub(crate) fn save_pin(ui: &mut Ui, edit: Option<usize>, app: bool, input: &str,
 // Field 3 belongs to the byte count on file rows. Older rows have no rank
 // and keep the existing files-first order thanks to the stable sort.
 pub(crate) fn rank(records: &Records, (section, index): Key) -> usize {
-    records[section][index].get(4).and_then(|s| s.parse().ok()).unwrap_or(usize::MAX)
+    row_rank(&records[section][index])
+}
+
+fn row_rank(row: &[String]) -> usize {
+    row.get(4).and_then(|s| s.parse().ok()).unwrap_or(usize::MAX)
 }
 
 fn move_cards(records: &mut Records, visible: &[Key], from: usize, to: usize) -> Result<(), String> {
@@ -134,6 +145,7 @@ pub(crate) fn reorder(ui: &mut Ui, visible: &[Key], from: usize, to: usize) -> R
         }
         return Err(err);
     }
+    backup::refresh(ui, previous[0].1.as_deref().unwrap_or_default());
     Ok(())
 }
 

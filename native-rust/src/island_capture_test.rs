@@ -1543,6 +1543,48 @@ fn scroll_home_and_edit_note_lists() {
 }
 
 #[test]
+#[ignore="repeated calendar resizing on a private Windows desktop"]
+fn calendar_year_resizes_with_complete_margins() {
+    with_workflow_window(|_,hwnd|unsafe{
+        with_ui(|u|{
+            core::set(u,"calendar","on");
+            core::set(u,"calendarView","Week");
+            u.reorder_navigation();
+            core::set(u,"fiscalStart","2026-10-26");
+            core::set(u,"fiscalEnd","2027-10-31");
+            u.navigate("calendar");
+        });
+        for mode in [3987,3988,3987,3988] {
+            SendMessageW(GetDlgItem(hwnd,mode),BM_CLICK,0,0);
+            let before=island::frame().body;
+            SendMessageW(GetDlgItem(hwnd,3989),BM_CLICK,0,0);
+            let frame=island::frame();
+            let r=frame.body;
+            assert!(r.bottom>=before.bottom);
+            let region=CreateRectRgn(0,0,0,0);
+            assert_ne!(GetWindowRgn(hwnd,region),0);
+            let mut bounds=RECT::default();
+            GetRgnBox(region,&mut bounds);
+            assert!(island::same_rect(bounds,r));
+            let y=r.bottom-frame.radius-1;
+            for x in [r.left+2,r.right-3] { assert_ne!(PtInRegion(region,x,y),0); }
+            assert_eq!(PtInRegion(region,r.left,r.bottom-1),0);
+            DeleteObject(region);
+            let pixels=render(hwnd,r);
+            for x in [2,pixels.width()-3] {
+                assert_eq!(pixels.get_pixel(x,(y-r.top) as u32)[3],255);
+            }
+            assert_eq!(pixels.get_pixel(pixels.width()/2,pixels.height()-2)[3],255);
+            assert_eq!(pixels.get_pixel(0,pixels.height()-1)[3],0);
+            for id in 4000..4012 {
+                let cell=GetDlgItem(hwnd,id);
+                assert_ne!(GetWindowLongW(cell,GWL_STYLE) as u32 & WS_VISIBLE,0);
+            }
+        }
+    });
+}
+
+#[test]
 #[ignore="isolated Windows station with synthetic notes and appointments"]
 fn search_resume_calendar_and_quick_settings(){
     let folder=env::temp_dir().join(format!("Buddy-session-test-{}-{}",std::process::id(),core::now()));
@@ -2207,4 +2249,76 @@ fn blackout_passes_input_and_scopes_keep_awake_to_agent_mode(){
         assert_eq!(SetThreadExecutionState(original|ES_CONTINUOUS),ES_CONTINUOUS);
     });
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+#[ignore="run alone on an isolated desktop with a synthetic CLI search path"]
+fn clipboard_draft_editor_and_rewrite_preference(){
+    with_workflow_window(|dir,hwnd|unsafe{
+        let previous=["PATH","APPDATA"].map(|key|(key,env::var_os(key)));
+        env::set_var("PATH",dir);
+        env::set_var("APPDATA",dir);
+        let click=|h:HWND|{assert!(!h.is_null());SendMessageW(h,BM_CLICK,0,0);};
+        let control=|id|GetDlgItem(hwnd,id);
+        let visible=|h|GetWindowLongW(h,GWL_STYLE) as u32 & WS_VISIBLE != 0;
+        let card=|id|GetDlgItem(GetDlgItem(control(2200),2201),id);
+        let pref=||GetDlgItem(control(3211),3245);
+        let website="https://example.org/path?Case=Yes";
+        with_ui(|ui|{
+            ui.records.insert("clipboard".into(),[
+                ["text","First line\r\nSecond","10","1"],
+                ["link",website,"9","0"],
+            ].map(|row|row.map(str::to_owned).to_vec()).to_vec());
+            core::set(ui,"clipboardEditor","AI Rewrite");
+            ui.navigate("settings");
+        });
+        click(GetDlgItem(control(3210),3204));
+        assert!(!visible(pref()),"no default picker without a CLI");
+        with_ui(|ui|ui.navigate("clipboard"));
+        click(card(2241));
+        assert_eq!(read_ui(|u|u.page),Some("text-editor"));
+        let draft=control(3314);
+        assert_eq!(ui::window_text(draft,100),"First line\r\nSecond");
+        for id in [3301,3302,3305,3306,3307,3308]{assert!(!visible(control(id)));}
+        SetWindowTextW(draft,wide("Edited text").as_ptr());
+        click(control(3304));
+        SetWindowTextW(draft,wide("").as_ptr());
+        SendMessageW(draft,WM_PASTE,0,0);
+        assert_eq!(ui::window_text(draft,100),"Edited text");
+        click(control(3315));
+        let saved=storage::load(dir).unwrap();
+        assert_eq!(saved["clipboard"][0][1],"Edited text");
+        assert_eq!(saved["clipboard"][1][3],"1");
+        click(control(3300));
+        click(card(2252));
+        assert_eq!(ui::window_text(draft,100),website);
+
+        // Only discovery runs. No CLI invocation or sign-in is needed.
+        fs::write(dir.join("codex.exe"),[]).unwrap();
+        with_ui(|ui|ui.navigate("settings"));
+        click(GetDlgItem(control(3210),3204));
+        assert!(visible(pref()));
+        assert_eq!(ui::window_text(pref(),64),"AI Rewrite");
+        with_ui(|ui|{
+            ui.navigate("clipboard");
+            workspace::card_action(ui,"clipboard",Some(2),"editclip").unwrap();
+            assert_eq!(ui.page,"rewrite");
+            assert_eq!(ui::window_text(control(3305),100),website);
+            ui.navigate("settings");
+            ui.select_row(core::OPTIONS.iter().position(|o|o.0=="clipboardEditor").unwrap());
+            ui.set_input("Text editor");
+            core::action(ui,"settings","apply").unwrap();
+            ui.records=storage::load(dir).unwrap();
+            assert_eq!(core::setting(ui,"clipboardEditor",""),"Text editor");
+            ui.navigate("clipboard");
+            workspace::card_action(ui,"clipboard",Some(0),"editclip").unwrap();
+            assert_eq!(ui.page,"text-editor");
+            assert_eq!(ui::window_text(draft,100),"Edited text");
+            assert_eq!(ui::window_text(control(3305),100),website);
+            assert!(!activity::rewrite_busy());
+        });
+        for (key,value) in previous{
+            if let Some(value)=value{env::set_var(key,value)}else{env::remove_var(key)}
+        }
+    });
 }

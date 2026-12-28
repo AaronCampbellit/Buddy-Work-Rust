@@ -1,7 +1,8 @@
 use super::{*, scroll_pane::ScrollPane};
 use crate::chrome::{self,Icon};
 use super::slider::{ISLAND_SCALE,SCALE_ID as SCALE};
-use std::cell::Cell;
+use std::cell::{Cell,RefCell};
+use crate::workspace::quick::backup;
 use windows_sys::Win32::{Foundation::RECT,UI::Controls::{DRAWITEMSTRUCT,ODS_FOCUS,ODS_NOFOCUSRECT}};
 
 const TABS:u16=3200;
@@ -14,13 +15,20 @@ const GENERAL:&[SettingRow]=&[("heading","General",""),("home","Home layout and 
 const APPEARANCE:&[SettingRow]=&[("heading","Appearance",""),("heading","Custom colors",""),("customAccent","Accent",""),("customMain","Main background",""),("customField","Secondary background",""),("customTextColor","Text",""),("moduleOrder","Tab order",""),("theme","Theme",""),("accent","Color theme",""),("scale","Interface scale",""),("motion","Reduced motion","")];
 const ISLAND:&[SettingRow]=&[("heading","Island",""),("compactWidth","Minimized width",""),("compactHeight","Minimized height",""),("display","Display",""),("position","Placement",""),("open","Opening mode",""),("retention","Remember last page",""),("center","Center display",""),("custom","Custom center text",""),("widgets","Show side widgets",""),("pomWidget","Pomodoro widget",""),("watchWidget","Stopwatch widget",""),("fullscreen","Hide in fullscreen",""),("exclude","Hide for applications",""),("hide","Temporary hide duration","")];
 const NOTIFICATIONS:&[SettingRow]=&[("heading","Notifications",""),("notificationPreview","Show previews",""),("notificationPrivacy","Privacy",""),("notificationGrouping","Group by application",""),("notificationDuration","Preview duration","")];
-const REWRITE:&[SettingRow]=&[("heading","AI Rewrite",""),("description","Use your locally installed Codex CLI for selected text.",""),("login","Codex connection","Sign in"),("status","Connection status","Check sign-in"),("rewrite","Rewrite preferences","Open AI Rewrite")];
-const FILES:&[SettingRow]=&[("heading","Saved files",""),("store","Saved copies","Open folder"),("relocate","Storage location","Change folder"),("files","File shelf","Open file shelf")];
+const REWRITE:&[SettingRow]=&[("heading","AI Rewrite",""),("description","Use your locally installed Codex CLI for selected text.",""),("login","Codex connection","Sign in"),("status","Connection status","Check sign-in"),("rewrite","Rewrite preferences","Open AI Rewrite"),("clipboardEditor","Default clipboard editor","")];
+const FILES:&[SettingRow]=&[("heading","Saved files",""),("store","Saved copies","Open folder"),("relocate","Storage location","Change folder"),("files","File shelf","Open file shelf"),
+    ("space","",""),("heading","Quick Access links",""),
+    ("description","Backups store website names and full URLs as plain text in your saved files folder.",""),
+    ("saveLinks","One-time backup","Save a copy"),
+    ("autoLinks","Automatic backup","Turn on"),
+    ("restoreLinks","Add missing links","Restore links…"),
+];
 const GROUPS:[&[SettingRow];6]=[GENERAL,APPEARANCE,ISLAND,NOTIFICATIONS,REWRITE,FILES];
 
 pub(super) struct Preferences{
     category:Cell<usize>, categories:ScrollPane, content:ScrollPane,tabs:Vec<Handle>,access:Handle,
     labels:Vec<Handle>,values:Vec<Handle>,appearance:std::cell::OnceCell<Appearance>,feedback:Handle,capture_feedback:Handle,feedback_row:Cell<Option<(usize,usize)>>,
+    link_feedback:RefCell<String>, reveal_update:Cell<bool>, rewrite_installed:Cell<bool>,
 }
 pub(super) fn button(parent:Handle,name:&str,id:u16,font:HFONT)->Handle{
     let h=add(parent,"BUTTON",name,id,WS_TABSTOP|(BS_NOTIFY|BS_OWNERDRAW) as u32,0,font);chrome::install_button(h);h
@@ -36,14 +44,36 @@ impl Preferences{
         let values=(0..count).map(|i|button(content.hwnd,"",ROW+i as u16,ui.fonts[0])).collect();
         let feedback=add(content.hwnd,"STATIC","",0,0x80|0x2000 /* SS_NOPREFIX | SS_EDITCONTROL */,0,ui.fonts[0]);
         let capture_feedback=add(content.hwnd,"STATIC","",0,0x80|0x2000 /* SS_NOPREFIX | SS_EDITCONTROL */,0,ui.fonts[0]);
-        Self{category:Cell::new(0),categories,content,tabs,appearance:Default::default(),feedback,capture_feedback,feedback_row:Cell::new(None),access:button(ui.hwnd.0,"Enable previews",ACCESS,ui.fonts[0]),labels,values}
+        Self{category:Cell::new(0),categories,content,tabs,appearance:Default::default(),feedback,capture_feedback,feedback_row:Cell::new(None),link_feedback:RefCell::default(),reveal_update:Cell::new(false),rewrite_installed:Cell::new(false),access:button(ui.hwnd.0,"Enable previews",ACCESS,ui.fonts[0]),labels,values}
     }
-    fn section(&self)->&'static [SettingRow]{GROUPS[self.category.get()]}
+    fn select_category(&self,index:usize){
+        if index==4 {self.rewrite_installed.set(activity::rewrite_installed());}
+        self.category.set(index);
+        self.content.reset();
+    }
+    fn section(&self)->&'static [SettingRow]{
+        if self.category.get()==4 && !self.rewrite_installed.get(){return &REWRITE[..REWRITE.len()-1]}
+        GROUPS[self.category.get()]
+    }
 }
 impl Ui{
+    pub(crate) fn select_settings(&mut self){
+        if self.updates.available && !self.editing_home(){
+            let v=self.preferences.get_or_init(||Preferences::new(self));
+            v.category.set(0);
+            v.feedback_row.set(GENERAL.iter().position(|row|row.0=="update").map(|i|(0,i)));
+            v.reveal_update.set(true);
+            if self.page=="settings"{self.layout();}
+        }
+        self.select_workspace("settings");
+    }
+    pub(super) fn open_link_settings(&mut self){
+        let v=self.preferences.get_or_init(||Preferences::new(self));
+        v.select_category(5);self.switch_page("settings");
+    }
     pub(super) fn open_rewrite_settings(&mut self){
         let v=self.preferences.get_or_init(||Preferences::new(self));
-        v.category.set(4);v.content.reset();self.switch_page("settings");
+        v.select_category(4);self.switch_page("settings");
     }
     pub(super) fn layout_preferences(&self,on:bool,r:RECT){
         if !on{if let Some(v)=self.preferences.get(){for h in [v.categories.hwnd,v.content.hwnd,v.access]{show(h,false)}}return}
@@ -66,8 +96,11 @@ impl Ui{
         let (capture_message,capturing)=activity::capture_feedback();
         let selected=v.feedback_row.get().filter(|(group,_)|*group==v.category.get()).map(|row|row.1);
         let message=match selected.and_then(|i|v.section().get(i)).map(|row|row.0){
+            Some("update"|"download") if self.updates.available && update_message.is_empty()=>
+                "Update available. Choose Check now for release details.".into(),
             Some("update"|"download")=>update_message,
             Some("login"|"status")=>activity::rewrite_feedback(),
+            Some("saveLinks"|"autoLinks"|"restoreLinks")=>v.link_feedback.borrow().clone(),
             _=>String::new(),
         };
         let feedback_row=selected.filter(|_|!message.trim().is_empty());
@@ -88,6 +121,9 @@ impl Ui{
         let capture_height=capture_row.map_or(0,|_|wrapped(&capture_message));
         let height=rows.iter().map(|r|row_height(r.0)).sum::<i32>()+26+feedback_height+capture_height;
         let w=v.content.layout(self,bounds,height);
+        if v.reveal_update.replace(false) && v.category.get()==0 {
+            unsafe{SendMessageW(v.content.hwnd,WM_VSCROLL,SB_BOTTOM as usize,0);}
+        }
         let mut y=12;
         for i in 0..v.labels.len(){let Some(&(key,title,action))=rows.get(i)else{show(v.labels[i],false);show(v.values[i],false);continue};
             let ht=row_height(key);let field=core::OPTIONS.iter().find(|o|o.0==key);
@@ -104,7 +140,7 @@ impl Ui{
                 let value=if matches!(key,"fiscalStart"|"fiscalEnd") && !value.is_empty() && super::calendar::picker_date(value).is_none(){
                     legacy=format!("Set year ({value})");legacy.as_str()
                 }else{value};
-                let label=if key=="download"{activity::download_caption()}else if boolean{title}else if value.is_empty(){"Choose…"}else{value};
+                let label=if key=="autoLinks" && backup::enabled(self){"Turn off"}else if key=="download"{activity::download_caption()}else if boolean{title}else if value.is_empty(){"Choose…"}else{value};
                 caption(v.values[i],label);
                 unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(v.values[i],((key!="update" || !activity::checking_for_update()) && (key!="download" || download.is_some()) && (key!="capture" || !capturing)) as _);}
                 v.content.place(self,v.values[i],w-right-8,y+1,right,30);
@@ -159,7 +195,7 @@ impl Ui{
             match result{Ok(())=>{},Err(message)=>self.error(&message)};
             self.layout();return true;
         }
-        if (TABS..RESET).contains(&id){v.category.set((id-TABS)as usize);v.content.reset();self.layout();
+        if (TABS..RESET).contains(&id){v.select_category((id-TABS)as usize);self.layout();
             unsafe {for pane in [v.categories.hwnd,v.content.hwnd]{RedrawWindow(pane,std::ptr::null(),std::ptr::null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN);}}
             return true}
         if id==RESET{self.run_action("defaults");return true}
@@ -176,6 +212,17 @@ impl Ui{
                         self.choose(v.values[(id-ROW)as usize],&opts).map(|i|opts[i].clone())
                     }else{crate::shell::prompt(self,title,format,old)};
                 if let Some(val)=val{self.select_row(index);self.set_input(&val);self.run_action("apply");}return true
+            }
+            if matches!(key,"saveLinks"|"autoLinks"|"restoreLinks"){
+                v.feedback_row.set(Some((v.category.get(),(id-ROW) as usize)));
+                let result=match key{
+                    "saveLinks"=>backup::save_copy(self),
+                    "autoLinks"=>backup::toggle(self),
+                    _=>backup::choose_restore(self),
+                };
+                let message=result.unwrap_or_else(|e|e);
+                self.preferences.get().unwrap().link_feedback.replace(message);
+                self.status("");self.layout();return true
             }
             if matches!(key,"update"|"login"|"status"|"download"){
                 v.feedback_row.set(Some((v.category.get(),(id-ROW) as usize)));

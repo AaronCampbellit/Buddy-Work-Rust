@@ -108,21 +108,27 @@ pub(super) fn copy_path_item(hwnd:HWND,path:&Path)->Result<(),String>{
     data.extend(wide(path).into_iter().chain(Some(0)).flat_map(u16::to_le_bytes));
     let _guard=replace(hwnd)?;set_data(CF_HDROP as u32,&data)
 }
-pub(super) fn choose_files(hwnd:HWND,save:bool,apps:bool)->Result<Vec<PathBuf>,String>{ unsafe {
+pub(super) fn choose_files(hwnd:HWND,save:bool,apps:bool)->Result<Vec<PathBuf>,String>{
+    pick_files(hwnd,save,apps,None)
+}
+pub(super) fn choose_links(hwnd:HWND,dir:&Path)->Result<Option<PathBuf>,String>{
+    Ok(pick_files(hwnd,false,false,Some(dir))?.into_iter().next())
+}
+fn pick_files(hwnd:HWND,save:bool,apps:bool,links:Option<&Path>)->Result<Vec<PathBuf>,String>{ unsafe {
     let mut buf=vec![0u16;32768];
-    let filter=wide(if save {"PNG image\0*.png\0"}else if apps {"Applications and shortcuts\0*.exe;*.lnk\0Applications\0*.exe\0"}else {"All files\0*.*\0"});
+    let filter=wide(if links.is_some() {"Quick Access links\0*.json\0"}else if save {"PNG image\0*.png\0"}else if apps {"Applications and shortcuts\0*.exe;*.lnk\0Applications\0*.exe\0"}else {"All files\0*.*\0"});
     // The native picker resolves shell links. Quick Access still requires
     // the returned destination to be an existing Windows executable.
-    let programs=if apps{known_folder(&FOLDERID_CommonPrograms).map(wide)}else{None};
-    let title=wide("Choose an application");
+    let initial=if apps{known_folder(&FOLDERID_CommonPrograms).map(wide)}else{links.map(wide)};
+    let title=wide(if apps{"Choose an application"}else{"Restore Quick Access links"});
     let ext=wide("png");
     let mut dlg=OPENFILENAMEW::default();
     dlg.lStructSize=std::mem::size_of::<OPENFILENAMEW>() as u32;dlg.hwndOwner=hwnd;
     dlg.lpstrFile=buf.as_mut_ptr();dlg.nMaxFile=buf.len() as u32;dlg.lpstrFilter=filter.as_ptr();dlg.nFilterIndex=1;
-    dlg.Flags=OFN_EXPLORER|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|if save{OFN_OVERWRITEPROMPT}else if apps{OFN_FILEMUSTEXIST}else{OFN_FILEMUSTEXIST|OFN_ALLOWMULTISELECT};
-    if apps{
+    dlg.Flags=OFN_EXPLORER|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|if save{OFN_OVERWRITEPROMPT}else if apps||links.is_some(){OFN_FILEMUSTEXIST}else{OFN_FILEMUSTEXIST|OFN_ALLOWMULTISELECT};
+    if apps||links.is_some(){
         dlg.lpstrTitle=title.as_ptr();
-        if let Some(dir)=&programs{dlg.lpstrInitialDir=dir.as_ptr();}
+        if let Some(dir)=&initial{dlg.lpstrInitialDir=dir.as_ptr();}
     }
     if save{dlg.lpstrDefExt=ext.as_ptr();}
     let ok=if save{GetSaveFileNameW(&mut dlg)}else{GetOpenFileNameW(&mut dlg)};

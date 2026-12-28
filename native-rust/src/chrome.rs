@@ -38,6 +38,10 @@ pub fn panel(dc:HDC,r:RECT,radius:i32,inside:u32,edge:u32) {unsafe{
     RoundRect(dc,r.left,r.top,r.right,r.bottom,2*radius,2*radius);
     SelectObject(dc,brush);SelectObject(dc,pen);
 }}
+pub(crate) fn update_badge(dc:HDC,x:i32,y:i32,radius:i32,face:u32) {
+    let dot=rect(x-radius,y-radius,2*radius,2*radius);
+    panel(dc,dot,radius,0x4040ef,face);
+}
 pub fn text(dc:HDC,r:RECT,s:&str,font:HFONT,color:u32,flags:u32) {unsafe{
     if text::draw(dc,r,s,font,color,flags){return}
     let previous=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT as i32);SetTextColor(dc,color);

@@ -492,8 +492,18 @@ impl Ui{
                 _=>return false,
             }
         }else{return false}
-        if height!=self.calendar_height(){crate::shell::position(self);}
-        self.layout();
+        if height!=self.calendar_height(){
+            // position lays out the full workspace. Stage the new controls
+            // and shape together before exposing the taller or shorter grid.
+            let hwnd=self.hwnd.0;
+            let stage=unsafe{IsWindowVisible(hwnd)!=0} && !crate::island::frame().animating;
+            if stage {unsafe{SendMessageW(hwnd,WM_SETREDRAW,0,0);}}
+            crate::shell::position(self);
+            if stage {
+                crate::island::apply_region(hwnd,&crate::island::frame());
+                unsafe{SendMessageW(hwnd,WM_SETREDRAW,1,0);}
+            }
+        }else{self.layout();}
         if id==LIST && self.calendar.detail.is_some(){crate::shell::focus(self.calendar_controls()[4]);}
         if id==3984{crate::shell::focus(self.list);}
         crate::repaint_after_update(self.hwnd.0);

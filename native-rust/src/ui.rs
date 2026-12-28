@@ -147,6 +147,7 @@ pub struct Ui {
     pub hwnd:HWND,pub profile:PathBuf,pub records:storage::Records,pub page:&'static str,pub isolated:bool,
     pub(crate) pending_widget_note:Option<crate::side_widgets::WidgetOpen>,
     calendar:calendar::Calendar,
+    pub(crate) updates:activity::UpdateSchedule,
     pub(crate) markup:Option<workspace::markup::Pane>,
     pub(crate) pending_page:Option<&'static str>,
     pub(crate) read_error:Option<String>,pub(crate) paused:bool,pub(crate) expanded:bool,
@@ -225,7 +226,8 @@ impl Ui{
         if [nav,list,note_list,title,input_box,detail_box,compact].iter().any(|h|h.is_null()){return Err("Windows could not create Buddy's controls.".into())}
         unsafe {SendMessageW(input_box,EM_SETLIMITTEXT,32768,0);SendMessageW(detail_box,EM_SETLIMITTEXT,256*1024,0);}
         let home_note=records.get("settings").and_then(|rows|rows.iter().find(|r|r.first().is_some_and(|k|k=="homeNote"))).and_then(|r|r.get(1)).cloned();
-        Ok(Self{hwnd,profile,records,page:"home",isolated,calendar:Default::default(),markup:None,pending_widget_note:None,pending_page:None,read_error,paused:false,expanded:isolated,collapsed_at:None,opened_by_hover:false,
+        let updates=activity::UpdateSchedule::load(&records);
+        Ok(Self{hwnd,profile,records,updates,page:"home",isolated,calendar:Default::default(),markup:None,pending_widget_note:None,pending_page:None,read_error,paused:false,expanded:isolated,collapsed_at:None,opened_by_hover:false,
             hidden_until:None,camera_check:Instant::now(),call_state:None,locked:false,suppressed:false,new_note:false,dirty_note:false,due_note:None,active_note:None,search:String::new(),note_ids:vec![],note_counts:vec![],note_matches:Default::default(),note_list_model:None,note_list,utility_list:list,
             last_removed:None,actions:vec![],navigation:PAGES.iter().map(|p|p.0).collect(),nav,list,input_box,detail_box,title,input_label,detail_label,notice,more,more_go,compact,buttons,
             last_header:None,images,dashboard:Default::default(),home_images:Default::default(),widgets_page:Default::default(),note_controls:Default::default(),workspaces_page:Default::default(),card_selection:Default::default(),card_detail:Default::default(),preferences:Default::default(),diagnostics:Default::default(),editor_views:Default::default(),home_media:Default::default(),devices_view:Default::default(),tab_order:Default::default(),tabs,header,collapse,resize,home_pick,home_note,search_box,fonts,appearance:(0xffffff,0xffffff,0x222222,0x814c18),font_size:100,monitor_dpi:crate::shell::dpi(hwnd.0),zoom:100,quitting:false})
@@ -318,7 +320,9 @@ impl Ui{
         self.pending_page=None;
         if self.pending_widget_note.take().is_some(){crate::note_preview::clear();}
         if page=="calendar" && !self.calendar_enabled(){return false}
-        if !PAGES.iter().any(|p|p.0==page){return false;}
+        // A clipboard draft belongs to Clipboard, without a separate tray entry.
+        let nav_page=if page=="text-editor"{"clipboard"}else{page};
+        let Some(&(_,title))=PAGES.iter().find(|p|p.0==nav_page)else{return false};
         if self.page=="notes" && self.dirty_note {
             if let Err(message)=core::save_note(self) {
                 let index=self.navigation.iter().position(|&p|p==self.page).unwrap();
@@ -358,9 +362,8 @@ impl Ui{
             if !replaces_list && unsafe{GetWindowTextLengthW(self.detail_box)}>0{self.set_detail("");}
         }
         self.dirty_note=false;
-        let index=PAGES.iter().position(|p|p.0==page).unwrap();
-        unsafe{SendMessageW(self.nav,LB_SETCURSEL,self.navigation.iter().position(|&p|p==page).unwrap(),0);}
-        label(self.title,PAGES[index].1);
+        unsafe{SendMessageW(self.nav,LB_SETCURSEL,self.navigation.iter().position(|&p|p==nav_page).unwrap(),0);}
+        label(self.title,title);
         let (i,d)=match page{
             "notes"=>("Title","Note"),"files"=>("Path or folder","File details"),"quick"=>("Target","Name or details"),
             "clipboard"=>("Search or text","Selected item"),"markup"=>("Image or tool","Annotation"),
@@ -374,7 +377,7 @@ impl Ui{
         }
         let actions=match page{"audio"|"camera"|"studio"|"ocr"=>devices::actions(page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::actions(page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::actions(page),_=>core::actions(page)};
         self.actions=actions;self.configure_actions();
-        let message=match page{"calendar"=>{self.show_calendar(calendar_resize);String::new()},"audio"|"camera"|"studio"|"ocr"=>devices::render(self,page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::render(self,page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::render(self,page),_=>core::render(self,page)};
+        let message=match page{"text-editor"=>String::new(),"calendar"=>{self.show_calendar(calendar_resize);String::new()},"audio"|"camera"|"studio"|"ocr"=>devices::render(self,page),"files"|"quick"|"clipboard"|"markup"|"downloads"=>workspace::render(self,page),"media"|"notifications"|"rewrite"|"diagnostics"=>activity::render(self,page),_=>core::render(self,page)};
         if page=="notes" && window_text(self.search_box,32768)!=self.search {label(self.search_box,&self.search);}
         self.status(&self.read_error.clone().unwrap_or(message));
         if left_editor || calendar_resize {crate::shell::position(self);}
