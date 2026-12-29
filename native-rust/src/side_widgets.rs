@@ -147,7 +147,7 @@ impl Card {
         (map_dip(natural,scale)-self.area.h).max(0)
     }
 }
-struct Strip {wheel_y:crate::ui::WheelMotion,wheel_x:crate::ui::WheelMotion,handle:HWND,parent:HWND,cards:Vec<Card>, viewport:Bounds, offset:i32, scale:f32, palette:(u32,u32,u32,u32),
+struct Strip {up:bool,wheel_y:crate::ui::WheelMotion,wheel_x:crate::ui::WheelMotion,handle:HWND,parent:HWND,cards:Vec<Card>, viewport:Bounds, offset:i32, scale:f32, palette:(u32,u32,u32,u32),
     fonts:[HFONT;8], previous:HWND,next:HWND, shown:bool, opacity:u8, nav_bounds:[Bounds;2], notice:Option<(Kind,String,std::time::Instant)>}
 struct Draft {id:String,previous_title:String,previous_body:String,previous_images:Vec<Placement>,previous_format:Option<String>,title:String,body:String,images:Vec<Placement>,format:Option<String>}
 struct Event {id:u16,kind:Kind,identity:String}
@@ -178,11 +178,14 @@ fn font(size:i32,weight:i32)->HFONT{
 }
 fn set_text(handle:HWND,value:&str){if window_text(handle,256*1024)!=value{unsafe{SetWindowTextW(handle,wide(value).as_ptr());}}}
 fn map_dip(value:i32,scale:f32)->i32{(value as f32*scale).round()as i32}
-fn rounded_region(b:Bounds,radius:i32)->HRGN{unsafe{
+fn rounded_region(b:Bounds,radius:i32,up:bool)->HRGN{unsafe{
     // The original cards meet the display's top edge and round only the bottom corners.
+    // Cards that stand on the taskbar are the other way up.
     let r=CreateRoundRectRgn(b.x,b.y,b.right(),b.bottom(),radius,radius);
-    if r.is_null(){return r;}let top=CreateRectRgn(b.x,b.y,b.right(),b.y+(radius/2).min(b.h));
-    if !top.is_null(){CombineRgn(r,r,top,RGN_OR);DeleteObject(top);}r
+    if r.is_null(){return r;}
+    let square=(radius/2).min(b.h);let y=if up{b.bottom()-square}else{b.y};
+    let edge=CreateRectRgn(b.x,y,b.right(),y+square);
+    if !edge.is_null(){CombineRgn(r,r,edge,RGN_OR);DeleteObject(edge);}r
 }}
 impl Strip{
     unsafe fn new(owner:HWND)->Option<Self>{
@@ -192,7 +195,7 @@ impl Strip{
         if h.is_null(){return None;}
         let arrow=|id,label|child(h,"BUTTON",label,id,WS_TABSTOP|BS_OWNERDRAW as u32,0);
         let prev=arrow(PREVIOUS,"Previous widgets");let next=arrow(NEXT,"Next widgets");
-        Some(Self{wheel_y:Default::default(),wheel_x:Default::default(),handle:h,parent:owner,previous:prev,next,cards:vec![],viewport:Bounds::default(),offset:0,scale:0.0,
+        Some(Self{up:false,wheel_y:Default::default(),wheel_x:Default::default(),handle:h,parent:owner,previous:prev,next,cards:vec![],viewport:Bounds::default(),offset:0,scale:0.0,
             palette:(0,0,0,0),fonts:[null_mut();8],shown:false,opacity:255,nav_bounds:[Bounds::default();2],notice:None})
     }
     unsafe fn set_opacity(&mut self,alpha:u8){
@@ -208,7 +211,8 @@ impl Strip{
         self.opacity=alpha;
     }
     unsafe fn add_card(&mut self,kind:Kind)->Option<Card>{
-        let h=child(self.handle,CARD_CLASS,match kind{Kind::Camera=>"Camera call controls",Kind::Focus=>"Pomodoro side widget",Kind::Watch=>"Stopwatch side widget",Kind::Note=>"Note side widget",Kind::Clip=>"Clipboard side widget"},0,WS_CLIPCHILDREN,WS_EX_CONTROLPARENT);
+        // The page buttons lie over a card, which must not paint across them.
+        let h=child(self.handle,CARD_CLASS,match kind{Kind::Camera=>"Camera call controls",Kind::Focus=>"Pomodoro side widget",Kind::Watch=>"Stopwatch side widget",Kind::Note=>"Note side widget",Kind::Clip=>"Clipboard side widget"},0,WS_CLIPCHILDREN|WS_CLIPSIBLINGS,WS_EX_CONTROLPARENT);
         if h.is_null(){return None}
         let rich=if kind==Kind::Note{match Controls::new(h){Ok(editor)=>Some(editor),Err(_)=>{DestroyWindow(h);return None}}}else{None};
         let grip=Spec{id:crate::ui::RESIZE_HANDLE,label:"Resize widget height",x:0,y:0,w:64,h:10};
@@ -236,8 +240,9 @@ impl Strip{
             for h in [self.previous,self.next]{SendMessageW(h,WM_SETFONT,fresh[1]as usize,0);}
             for old in std::mem::replace(&mut self.fonts,fresh){if !old.is_null(){DeleteObject(old);}}
         }
-        let mut geometry=restyle||self.viewport!=view||!self.shown||items.len()!=self.cards.len();
-        self.viewport=view;
+        let up=island::frame().up;
+        let mut geometry=restyle||self.viewport!=view||self.up!=up||!self.shown||items.len()!=self.cards.len();
+        self.viewport=view;self.up=up;
         let mut old=std::mem::take(&mut self.cards);
         for (w,r) in items{
             let k=Kind::from(w);
@@ -310,12 +315,12 @@ impl Strip{
             ShowWindow(card.handle,if intersection.is_some(){SW_SHOWNA}else{SW_HIDE});
             if let Some(i)=intersection{
                 visible.push((card.kind,i));
-                let r=rounded_region(b,p(if card.kind==Kind::Camera{32}else{40}));
+                let r=rounded_region(b,p(if card.kind==Kind::Camera{32}else{40}),self.up);
                 if !r.is_null(){CombineRgn(region,region,r,RGN_OR);DeleteObject(r);}
             }
             for &(s,h) in &card.controls{
                 if s.id==crate::ui::RESIZE_HANDLE{
-                    MoveWindow(h,(b.w-p(s.w))/2,b.h-p(s.h),p(s.w),p(s.h),0);
+                    MoveWindow(h,(b.w-p(s.w))/2,if self.up{0}else{b.h-p(s.h)},p(s.w),p(if self.up{8}else{s.h}),0);
                     continue
                 }
                 let y=p(s.y)-card.scroll_y;
@@ -334,7 +339,8 @@ impl Strip{
                     if !rounded.is_null() && SetWindowRgn(h,rounded,0)==0{DeleteObject(rounded);}
                 }
             }
-            InvalidateRect(card.handle,null(),0);
+            // Everything above moved without repainting, so its old pixels are stale.
+            RedrawWindow(card.handle,null(),null_mut(),RDW_INVALIDATE|RDW_FRAME|RDW_ALLCHILDREN);
         }
         CombineRgn(region,region,clip,RGN_AND);DeleteObject(clip);
         let overflow=self.max_offset()>0;
@@ -403,6 +409,8 @@ pub fn set_opacity(alpha:u8){
     });
 }
 pub fn sync(ui:&mut Ui){
+    // Every visibility and content change passes through here.
+    crate::shell::sync_taskbar(ui);
     let geometry=island::frame();
     let available=!crate::shell::blackout::active() && !ui.locked && !ui.paused && !ui.suppressed && ui.hidden_until.is_none();
     if !available{ui.pending_widget_note=None;crate::note_preview::clear();}
@@ -446,7 +454,7 @@ pub fn contains_screen_point(x:i32,y:i32)->bool{
         let mut p=POINT{x,y};unsafe{ScreenToClient(strip.handle,&mut p);}
         if !(Bounds{x:0,y:0,w:strip.viewport.w,h:strip.viewport.h}).contains(p.x,p.y){return false;}
         strip.cards.iter().any(|c|c.area.contains(p.x,p.y)&&unsafe{
-            let r=rounded_region(c.area,map_dip(if c.kind==Kind::Camera{32}else{40},strip.scale));
+            let r=rounded_region(c.area,map_dip(if c.kind==Kind::Camera{32}else{40},strip.scale),strip.up);
             let hit=!r.is_null()&&PtInRegion(r,p.x,p.y)!=0;if !r.is_null(){DeleteObject(r);}hit
         })
     })
@@ -508,7 +516,8 @@ unsafe fn paint_card(strip:&Strip,c:&Card,dc:HDC){
     let line=|s:&str,x,y,w,h,font:usize,color:u32|print(dc,s,rect(x,y,w,h).win(),strip.fonts[font],color,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
     let content=&c.data;
     let edge=mix(text,surface,83);
-    panel(dc,Bounds{x:0,y:-p(22),w:bounds.w,h:bounds.h+p(22)},surface,edge,p(20));
+    // The edge that meets the screen or the taskbar has no border.
+    panel(dc,Bounds{x:0,y:if strip.up{0}else{-p(22)},w:bounds.w,h:bounds.h+p(22)},surface,edge,p(20));
     if c.kind==Kind::Camera{
         symbol(dc,rect(9,12,16,16),112,subtle);
         line("Camera",31,0,53,40,0,subtle);
@@ -642,7 +651,8 @@ unsafe fn owner_draw(d:&DRAWITEMSTRUCT){
         let focus=d.itemState&ODS_FOCUS!=0;
         if id==crate::ui::RESIZE_HANDLE{
             fill(d.hDC,r,surface,0);
-            fill(d.hDC,Bounds{x:(r.w-p(40))/2,y:r.h-p(7),w:p(40),h:p(3).max(1)},if focus{accent}else{mix(text,surface,55)},p(2));
+            if s.up{fill(d.hDC,Bounds{h:1,..r},mix(text,surface,83),0);}
+            fill(d.hDC,Bounds{x:(r.w-p(40))/2,y:if s.up{p(4)}else{r.h-p(7)},w:p(40),h:p(3).max(1)},if focus{accent}else{mix(text,surface,55)},p(2));
             return
         }
         if (501..=507).contains(&id){
@@ -706,15 +716,33 @@ unsafe fn read_editor(h:HWND,debounce:bool){
 // WM_PRINT provides the same drawing to Windows thumbnails, accessibility tools
 // and an offscreen device context. Preserve native z-order and clipping when
 // asking EDIT, Rich Edit and BUTTON children to draw their own client areas.
-unsafe fn paint_client(h:HWND,dc:HDC){
+unsafe fn paint_client(h:HWND,dc:HDC)->bool{
     STRIP.with(|slot|{
-        let Ok(b)=slot.try_borrow()else{return};
-        let Some(s)=b.as_ref()else{return};
+        let Ok(b)=slot.try_borrow()else{return false};
+        let Some(s)=b.as_ref()else{return false};
         if h==s.handle{
             let mut r=RECT::default();GetClientRect(h,&mut r);
             fill(dc,Bounds::rect(&r),s.palette.0,0);
         }else if let Some(c)=s.cards.iter().find(|c|c.handle==h){paint_card(s,c,dc);}
-    });
+        else{return false}
+        true
+    })
+}
+// A running stopwatch repaints its card ten times a second. Finish the picture
+// first, so the display never shows a card without its text.
+unsafe fn paint_buffered(h:HWND,dc:HDC,area:&RECT){
+    let (w,height)=(area.right-area.left,area.bottom-area.top);
+    if dc.is_null() || w<1 || height<1{return}
+    let memory=CreateCompatibleDC(dc);let image=CreateCompatibleBitmap(dc,w,height);
+    if memory.is_null() || image.is_null(){
+        if !image.is_null(){DeleteObject(image);}
+        if !memory.is_null(){DeleteDC(memory);}
+        paint_client(h,dc);return
+    }
+    let old=SelectObject(memory,image);
+    SetViewportOrgEx(memory,-area.left,-area.top,null_mut());
+    if paint_client(h,memory){BitBlt(dc,area.left,area.top,w,height,memory,area.left,area.top,SRCCOPY);}
+    SelectObject(memory,old);DeleteObject(image);DeleteDC(memory);
 }
 unsafe fn print_children(h:HWND,dc:HDC){
     let flags=PRF_CLIENT|PRF_NONCLIENT|PRF_CHILDREN|PRF_ERASEBKGND;
@@ -745,20 +773,21 @@ unsafe fn print_window(h:HWND,dc:HDC,flags:i32){
     RestoreDC(dc,saved);
 }
 #[derive(Clone,Copy)]
-struct ResizeDrag { hwnd:HWND, widget:Widget, start_y:i32, start_height:i32, height:i32, scale:f32 }
+struct ResizeDrag { hwnd:HWND, widget:Widget, start_y:i32, start_height:i32, height:i32, scale:f32, up:bool }
 
 pub(crate) fn widget_height(ui:&Ui,widget:Widget)->i32 {
     if let Some(d)=DRAG.get().filter(|d|d.widget==widget){return d.height}
     core::setting(ui,widget.height_key(),"").parse().unwrap_or(widget.default_height())
 }
-unsafe fn resize_target(h:HWND,p:POINT)->Option<(Widget,i32,f32)>{
+unsafe fn resize_target(h:HWND,p:POINT)->Option<(Widget,i32,f32,bool)>{
     STRIP.with(|s|{
         let strip=s.try_borrow().ok()?;let strip=strip.as_ref()?;
         let card=strip.cards.iter().find(|c|c.handle==h)?;
         let scale=strip.scale;let width=card.area.w;
         let height=card.area.h;
-        if p.y<height-map_dip(11,scale) || p.y>=height || p.x<map_dip(32,scale) || p.x>=width-map_dip(32,scale){return None}
-        Some((card.kind.widget(),height,scale))
+        let grip=map_dip(11,scale);let top=if strip.up{0}else{height-grip};
+        if p.y<top || p.y>=top+grip || p.x<map_dip(32,scale) || p.x>=width-map_dip(32,scale){return None}
+        Some((card.kind.widget(),height,scale,strip.up))
     })
 }
 fn save_height(ui:&mut Ui,widget:Widget,height:i32) {
@@ -777,15 +806,19 @@ unsafe fn resize_input(h:HWND,msg:u32,lp:isize)->bool {
             SetCursor(LoadCursorW(null_mut(),IDC_SIZENS));true
         }
         WM_LBUTTONDOWN=>{
-            let Some((widget,height,scale))=resize_target(h,point)else{return false};
+            let Some((widget,height,scale,up))=resize_target(h,point)else{return false};
             ClientToScreen(h,&mut point);SetCapture(h);
-            DRAG.set(Some(ResizeDrag{hwnd:h,widget,start_y:point.y,start_height:height,height:(height as f32/scale).round() as i32,scale}));true
+            DRAG.set(Some(ResizeDrag{hwnd:h,widget,start_y:point.y,start_height:height,height:(height as f32/scale).round() as i32,scale,up}));true
         }
         WM_MOUSEMOVE|WM_LBUTTONUP=>{
             let Some(mut drag)=DRAG.get().filter(|d|d.hwnd==h)else{return false};
             ClientToScreen(h,&mut point);
+            let change=if drag.up{
+                // This card moves as it is resized, so client points are out of date.
+                drag.start_y-(GetMessagePos()>>16) as i16 as i32
+            }else{point.y-drag.start_y};
             let (_,limit)=island::scale_and_limit();
-            let height=((drag.start_height+point.y-drag.start_y).min(limit) as f32/drag.scale).round() as i32;
+            let height=((drag.start_height+change).min(limit) as f32/drag.scale).round() as i32;
             let new_height=height.max(drag.widget.min_height());
             if msg==WM_LBUTTONUP {
                 DRAG.set(None);if GetCapture()==h{ReleaseCapture();}
@@ -816,7 +849,7 @@ unsafe extern "system" fn procedure(h:HWND,msg:u32,wp:usize,lp:isize)->isize{
         }
         WM_PAINT=>{
             let mut ps=PAINTSTRUCT::default();let dc=BeginPaint(h,&mut ps);
-            paint_client(h,dc);
+            paint_buffered(h,dc,&ps.rcPaint);
             EndPaint(h,&ps);0
         }
         WM_NOTIFY if wp==inline_images::NOTE_EDITOR as usize=>inline_images::link_notification(h,lp),
@@ -833,12 +866,14 @@ unsafe extern "system" fn procedure(h:HWND,msg:u32,wp:usize,lp:isize)->isize{
                 let target=STRIP.with(|s|{
                     let strip=s.try_borrow().ok()?;let strip=strip.as_ref()?;
                     let card=strip.cards.iter().find(|c|c.handle==h)?;
-                    Some((card.kind.widget(),(card.area.h as f32/strip.scale).round() as i32))
+                    // The arrow keys move the edge the pointer drags.
+                    let step=if (id==188)==strip.up{20}else{-20};
+                    Some((card.kind.widget(),(card.area.h as f32/strip.scale).round() as i32,step))
                 });
-                if let Some((widget,height))=target{
+                if let Some((widget,height,step))=target{
                     let (scale,limit)=island::scale_and_limit();
                     let cap=((limit as f32/scale).round() as i32).max(widget.min_height());
-                    crate::with_ui(|ui|save_height(ui,widget,(height+if id==188{-20}else{20}).clamp(widget.min_height(),cap)));
+                    crate::with_ui(|ui|save_height(ui,widget,(height+step).clamp(widget.min_height(),cap)));
                 }
                 return 0
             }
@@ -1330,6 +1365,23 @@ mod tests {
             let initial=offsets();wheel(target,WM_MOUSEWHEEL,-120,0);let first=offsets();assert!(first.0>initial.0 && first.1==initial.1);
             for _ in 0..12{wheel(target,WM_MOUSEWHEEL,-120,0);}let end=offsets();assert!(end.1>first.1,"wheel at the bottom of a clipped card reaches the next widget");
             let before=end.1;wheel(target,WM_MOUSEHWHEEL,30,0);let after=offsets().1;assert!(after>before&&after-before<100,"fractional wheel must not page a whole card");
+            // On a taskbar along the bottom edge the same cards stand the other way up.
+            let work=RECT{left:0,top:0,right:1240,bottom:870};
+            let bar=RECT{left:0,top:870,right:1240,bottom:918};
+            island::configure(fixture(1240,96).from_taskbar(work,RECT{left:900,top:874,right:1080,bottom:914},bar,true),false);sync(&mut ui);
+            STRIP.with(|slot|{let b=slot.borrow();let s=b.as_ref().unwrap();
+                assert!(s.up);
+                let focus=s.cards.iter().find(|c|c.kind==Kind::Focus).unwrap();
+                let camera=s.cards.iter().find(|c|c.kind==Kind::Camera).unwrap();
+                assert_eq!((camera.area.bottom(),focus.area.bottom()),(s.viewport.h,s.viewport.h));
+                let region=rounded_region(focus.area,40,true);let r=focus.area;
+                assert_eq!(PtInRegion(region,r.x,r.y),0);assert_ne!(PtInRegion(region,r.x,r.bottom()-1),0);DeleteObject(region);
+                let middle=focus.area.w/2;
+                assert!(resize_target(focus.handle,POINT{x:middle,y:3}).is_some());
+                assert!(resize_target(focus.handle,POINT{x:middle,y:focus.area.h-3}).is_none());
+                let mut grip=RECT::default();GetWindowRect(GetDlgItem(focus.handle,crate::ui::RESIZE_HANDLE as i32),&mut grip);
+                let mut card=RECT::default();GetWindowRect(focus.handle,&mut card);assert_eq!(grip.top,card.top);
+            });
             ui.locked=true;sync(&mut ui);assert_eq!(IsWindowVisible(strip),0);
             close();drop(ui);DestroyWindow(h);std::fs::remove_dir_all(folder).unwrap();
         });

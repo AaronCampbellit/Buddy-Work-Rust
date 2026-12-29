@@ -11,6 +11,7 @@ mod side_widgets;
 mod core;
 mod devices;
 mod shell;
+mod taskbar;
 pub mod storage;
 mod ui;
 mod workspace;
@@ -371,6 +372,10 @@ unsafe fn paint_to(hwnd:HWND,dc:HDC,children:bool){
     }
     RestoreDC(dc,saved);
 }
+// A moving upward island is shown lower in its window than its geometry.
+fn island_point(value:isize)->(i32,i32){
+    let (x,y)=local_point(value);(x,y-island::frame().drop())
+}
 unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isize{
     match msg{
         WM_NOTIFY if wp==inline_images::NOTE_EDITOR as usize=>inline_images::link_notification(hwnd,lp),
@@ -401,6 +406,7 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         WM_COMMAND=>{with_ui(|u|match (wp&0xffff) as u16{
             188=>shell::step_height(u,-20),189=>shell::step_height(u,20),id=>u.command(id,(wp>>16) as u16)
         });0},
+        taskbar::EVENT=>{with_ui(|u|shell::taskbar_event(u,wp,lp));0},
         WM_CLIPBOARDUPDATE=>{with_ui(shell::clipboard_updated);0},
         WM_TIMER=>{
             with_ui(|u|match wp {
@@ -439,7 +445,7 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
             InvalidateRect(hwnd,null(),0);
         });0},
         WM_LBUTTONDOWN=>{
-            let(x,y)=local_point(lp);let mut handled=false;
+            let(x,y)=island_point(lp);let mut handled=false;
             with_ui(|u|{
                 handled=shell::resize_down(u,x,y);
                 if !handled && !u.expanded && island::contains(&island::frame(),x,y){
@@ -455,13 +461,13 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
             if handled{0}else{DefWindowProcW(hwnd,msg,wp,lp)}
         },
         WM_MOUSELEAVE=>{with_ui(|u|if u.isolated{shell::pointer_at(u,false,false)}else{shell::visibility(u,false)});0},
-        WM_MOUSEMOVE=>{let(x,y)=local_point(lp);
+        WM_MOUSEMOVE=>{let(x,y)=island_point(lp);
             if REOPEN_PRESS.get().is_some_and(|from|!still_a_click(from,x,y)){REOPEN_PRESS.set(None);}
             let mut track=TRACKMOUSEEVENT{cbSize:std::mem::size_of::<TRACKMOUSEEVENT>() as _,dwFlags:TME_LEAVE,hwndTrack:hwnd,dwHoverTime:0};
             TrackMouseEvent(&mut track);
             with_ui(|u|{if !shell::resize_move(u,x,y){let body=island::contains(&island::frame(),x,y);shell::pointer_at(u,body,body);}});0},
         WM_LBUTTONUP=>{
-            let(x,y)=local_point(lp);let pressed=NAV_PRESS.replace(null_mut());
+            let(x,y)=island_point(lp);let pressed=NAV_PRESS.replace(null_mut());
             if !pressed.is_null(){
                 if GetCapture()==hwnd{ReleaseCapture();}
                 let mut activate=false;
@@ -514,7 +520,7 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize)->isiz
         });0},
         WM_QUERYENDSESSION=>1,
         WM_ENDSESSION if wp!=0=>{with_ui(|u|{let _=side_widgets::flush(u);if u.dirty_note{let _=core::save_note(u);}devices::stop();activity::stop();});0},
-        WM_DESTROY=>{shell::blackout::teardown();note_preview::clear();motion_surface::end(hwnd);mask_workspace_for_animation(hwnd,false);side_widgets::close();with_ui(|u|{shell::tray(u,false);if !u.isolated{windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(hwnd);WTSUnRegisterSessionNotification(hwnd);}UnregisterHotKey(hwnd,1);devices::stop();activity::stop();});PostQuitMessage(0);0},
+        WM_DESTROY=>{taskbar::sync(None);shell::blackout::teardown();note_preview::clear();motion_surface::end(hwnd);mask_workspace_for_animation(hwnd,false);side_widgets::close();with_ui(|u|{shell::tray(u,false);if !u.isolated{windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(hwnd);WTSUnRegisterSessionNotification(hwnd);}UnregisterHotKey(hwnd,1);devices::stop();activity::stop();});PostQuitMessage(0);0},
         _=>DefWindowProcW(hwnd,msg,wp,lp)
     }
 }

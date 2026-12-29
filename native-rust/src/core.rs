@@ -7,7 +7,7 @@ fn show(v:&[String],i:usize)->&str{v.get(i).map(String::as_str).unwrap_or_defaul
 fn duration(ms:u64)->String{let s=ms/1000;format!("{:02}:{:02}:{:02}",s/3600,(s/60)%60,s%60)}
 pub(crate) const OPTIONS:&[(&str,&str,&str,&str)]=&[
     ("open","Open island","hover","click · hover"),("display","Screen","primary","primary, or a display name from the list"),
-    ("position","Screen position","top-center","top-left · top-center · top-right"),("scale","Interface scale","100","75–175 percent, in steps of 5"),
+    ("position","Screen position","top-center","top-left · top-center · top-right · taskbar"),("scale","Interface scale","100","75–175 percent, in steps of 5"),
     ("center","Compact display","time-date","time · date · time-date · custom"),("custom","Compact text","Buddy","Up to 80 characters"),
     ("theme","Appearance","system","system · light · dark"),("accent","Color theme","cyan","cyan · ocean · violet · rose · forest · amber"),
     ("customAccent","Custom accent","","#RRGGBB or empty"),("customMain","Custom main color","","#RRGGBB or empty"),

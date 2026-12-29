@@ -29,7 +29,7 @@ pub(crate) unsafe fn dialog(msg:&MSG)->bool{
 fn values(ui:&Ui)->[String;9]{
     let screen=core::setting(ui,"display","primary");
     let display=if screen=="primary"{"Primary".into()}else{screen.split('.').next_back().unwrap_or(screen).into()};
-    let placement=match core::setting(ui,"position","top-center"){"top-left"=>"Left","top-right"=>"Right",_=>"Center"};
+    let placement=match core::setting(ui,"position","top-center"){"top-left"=>"Left","top-right"=>"Right","taskbar"=>"Taskbar",_=>"Center"};
     let pinned=INTERACTION.with(|i|i.borrow().pinned);
     [format!("{} sec",core::setting(ui,"hide","5")),display,placement.into(),
      core::setting(ui,"open","hover").into(),format!("{} sec",core::setting(ui,"retention","15")),

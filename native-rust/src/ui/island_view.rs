@@ -279,6 +279,7 @@ impl Ui {
         let focus=unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus()};
         let mut pointer=windows_sys::Win32::Foundation::POINT::default();
         let pointer_known=unsafe{GetCursorPos(&mut pointer)!=0 && ScreenToClient(self.hwnd.0,&mut pointer)!=0};
+        pointer.y-=frame.drop();
         for (i,(hwnd,bounds,visible)) in self.motion_tool_bounds(frame).into_iter().enumerate(){
             if !visible{continue}
             let mut state=if hwnd==focus{ODS_FOCUS}else{0};
@@ -351,7 +352,8 @@ impl Ui {
         for &(child,r) in &navigation{
             batch.place(child,open,r.left,r.top,r.right-r.left,r.bottom-r.top);
         }
-        place(self.resize,open && !frame.animating,(w-p(70))/2,h-p(15),p(70),p(15));
+        if frame.up{place(self.resize,open && !frame.animating,(w-p(70))/2,p(1),p(70),p(12));}
+        else{place(self.resize,open && !frame.animating,(w-p(70))/2,h-p(15),p(70),p(15));}
         let left=p(30);let top=p(88);let bottom=h-p(17);let main_h=bottom-top;
         let widgets_visible=open && self.page=="widgets";
         let widget_bounds=rect(content.left+left,content.top+top,inner,main_h);
@@ -479,7 +481,9 @@ impl Ui {
     pub(crate) fn compact_size(&self)->(i32,i32) {
         let height=self.compact_height();
         if let Ok(width)=core::setting(self,"compactWidth","Auto").parse(){return (width,height)}
-        let caption=self.compact_caption();
+        // Digits differ slightly in width. A running timer must not resize the
+        // island and move the side cards every second.
+        let caption=self.compact_caption().replace(|c:char|c.is_ascii_digit(),"0");
         unsafe {
             let dc=GetDC(self.hwnd.0);
             let pixels=chrome::label_width(dc,&caption,self.fonts[4],self.appearance.2);
@@ -527,9 +531,10 @@ impl Ui {
         let edge=mix(bg,chrome::divider(self.appearance),(255.0*progress).round() as u32);
         let muted=chrome::muted(self.appearance);
         let rad=p((20.0+6.0*progress) as i32);
-        panel(dc,rect(r.left,r.top-rad,w,h+rad),rad,bg,edge);
+        // The square edge meets the display edge or the taskbar.
+        panel(dc,rect(r.left,if frame.up{r.top}else{r.top-rad},w,h+rad),rad,bg,edge);
         let grip=mix(bg,muted,(150.0*frame.body_alpha).round() as u32);
-        if frame.body_alpha>0.0{panel(dc,box_at((w-p(44))/2,h-p(8),p(44),p(3)),p(2),grip,grip);}
+        if frame.body_alpha>0.0{panel(dc,box_at((w-p(44))/2,if frame.up{p(5)}else{h-p(8)},p(44),p(3)),p(2),grip,grip);}
         let HeaderText{center,status:left_status}=self.header_text();
         let progress=frame.header_progress.clamp(0.,1.);
         let compact=self.compact_height().clamp(crate::island::HEIGHT_RANGE.0,crate::island::HEIGHT_RANGE.1);
@@ -639,7 +644,7 @@ impl Ui {
             color=if active || tool.0=="notifications"{accent}else{muted};
             face=if active{mix(bg,accent,30)}else if hot{mix(bg,ink,16)}else{bg};line=face;
         }else if id==COLLAPSE{
-            icon_only=true;glyph=Some(Icon::Up);size=p(17);
+            icon_only=true;glyph=Some(if crate::island::frame().up{Icon::Down}else{Icon::Up});size=p(17);
             color=muted;face=if hot{mix(bg,ink,16)}else{bg};line=face;
         }else if id==COMPACT{
             // The window region clips this fill to the compact island's rounded corners.

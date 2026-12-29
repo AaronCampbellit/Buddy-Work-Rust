@@ -105,6 +105,19 @@ impl Surface {
     }
 }
 
+impl Surface {
+    /// Slide the finished picture toward the taskbar.
+    unsafe fn lower(&mut self, rows: i32) {
+        let rows = rows.clamp(0, self.bitmap.height) as usize;
+        if rows == 0 { return; }
+        let stride = self.bitmap.width as usize;
+        let len = stride * self.bitmap.height as usize;
+        let pixels = std::slice::from_raw_parts_mut(self.pixels, len);
+        pixels.copy_within(..len - rows * stride, rows * stride);
+        pixels[..rows * stride].fill(0);
+    }
+}
+
 unsafe fn take_client_surface(hwnd: HWND) -> Option<Surface> {
     let mut client=RECT::default();
     if GetClientRect(hwnd,&mut client)==0 || client.right<1 || client.bottom<1 { return None; }
@@ -210,6 +223,7 @@ pub(super) unsafe fn present(hwnd: HWND, frame: &island::Frame) -> bool {
     };
     let size = SIZE { cx: surface.bitmap.width, cy: surface.bitmap.height };
     let origin = POINT::default();
+    surface.lower(frame.drop());
     let ok = UpdateLayeredWindow(hwnd, null_mut(), null(), &size, surface.bitmap.dc,
                                  &origin, 0, &alpha, ULW_ALPHA) != 0;
     SURFACE.with(|s| *s.borrow_mut() = Some(surface));

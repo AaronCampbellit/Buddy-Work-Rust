@@ -1,6 +1,6 @@
 pub(crate) mod blackout;
 pub(crate) mod quick;
-use crate::{core,devices,island,side_widgets,ui::wide,Ui};
+use crate::{core,devices,island,side_widgets,taskbar,ui::wide,Ui};
 use std::cell::RefCell;
 use std::{ptr::{null,null_mut},time::{Duration,Instant}};
 use windows_sys::Win32::{Foundation::*,Graphics::Gdi::*,System::{DataExchange::*,LibraryLoader::GetModuleHandleW,Memory::*,Ole::CF_UNICODETEXT,Registry::*,SystemInformation::GetLocalTime,Threading::*},UI::{Accessibility::{HIGHCONTRASTW,HCF_HIGHCONTRASTON},HiDpi::*,Input::KeyboardAndMouse::*,Shell::*,WindowsAndMessaging::*}};
@@ -97,12 +97,14 @@ struct Interaction {
     resized_height:Option<i32>,
     last_compact_size:(i32,i32),
     last_widgets:Vec<island::Widget>,
+    taskbar:Option<taskbar::Anchor>,
 }
 thread_local! {static INTERACTION:RefCell<Interaction>=RefCell::new(Interaction::default());}
 
 fn widget_list(ui:&Ui)->Vec<island::Widget>{
     use island::Widget::*;
-    if core::setting(ui,"widgets","on")!="on"{return Vec::new()}
+    // Until the taskbar is measured, the cards have no place to stand.
+    if core::setting(ui,"widgets","on")!="on" || taskbar_status(ui)==Some(taskbar::Status::Pending){return Vec::new()}
     let mut cards=Vec::new();
     if ui.call_state.is_some(){cards.push(Camera);}
     if core::widget_enabled(ui,"pomWidget","pomEnd"){cards.push(Focus);}
@@ -112,7 +114,8 @@ fn widget_list(ui:&Ui)->Vec<island::Widget>{
     cards
 }
 
-pub fn position(ui:&mut Ui){
+type Display=(String,RECT,bool,String);
+fn target_display(ui:&Ui)->Option<Display>{
     let displays=screens();
     let target=core::setting(ui,"display","primary");
     let hardware=core::setting(ui,"displayHardware","");
@@ -123,8 +126,35 @@ pub fn position(ui:&mut Ui){
         displays.iter().find(|m|m.0==target).or_else(||displays.iter().find(|m|
             !bounds.is_empty() && format!("{},{},{},{}",m.1.left,m.1.top,m.1.right,m.1.bottom)==bounds))
     };
-    let work=requested.or_else(||displays.iter().find(|m|m.2)).or_else(||displays.first()).map(|m|m.1)
-        .unwrap_or(RECT{left:0,top:0,right:1024,bottom:768});
+    requested.or_else(||displays.iter().find(|m|m.2)).or_else(||displays.first()).cloned()
+}
+/// `None` unless the taskbar placement is selected.
+fn taskbar_status(ui:&Ui)->Option<taskbar::Status>{
+    if core::setting(ui,"position","top-center")!="taskbar"{return None}
+    Some(target_display(ui).map_or(taskbar::Status::Unavailable,|d|taskbar::status(&d.0)))
+}
+pub fn sync_taskbar(ui:&Ui){
+    if core::setting(ui,"position","top-center")!="taskbar"{taskbar::sync(None);return}
+    let Some(display)=target_display(ui) else{return};
+    let (width,height)=ui.compact_size();
+    taskbar::sync(Some(taskbar::Request{owner:ui.hwnd.0 as isize,monitor:display.0,caption:ui.compact_caption(),
+        width:ui.px(width),height:ui.px(height),scale:ui.px(100) as f32/100.0,colors:ui.appearance,
+        visible:!ui.locked && !ui.paused && !ui.suppressed && ui.hidden_until.is_none()}));
+}
+pub fn taskbar_event(ui:&mut Ui,event:usize,value:isize){
+    match event{
+        taskbar::MOVED=>position(ui),
+        taskbar::ENTER|taskbar::LEAVE if ui.isolated=>pointer_at(ui,event==taskbar::ENTER,event==taskbar::ENTER),
+        taskbar::ENTER|taskbar::LEAVE=>visibility(ui,false),
+        taskbar::CLICK=>expand(ui,true),
+        taskbar::MENU=>quick::show(ui,POINT{x:value as i16 as i32,y:(value>>16) as i16 as i32}),
+        _=>{}
+    }
+}
+
+pub fn position(ui:&mut Ui){
+    let display=target_display(ui);
+    let work=display.as_ref().map_or(RECT{left:0,top:0,right:1024,bottom:768},|d|d.1);
     let center=POINT{x:work.left+(work.right-work.left)/2,y:work.top+(work.bottom-work.top)/2};
     let monitor=unsafe{MonitorFromPoint(center,MONITOR_DEFAULTTONEAREST)};
     let (mut x_dpi,mut y_dpi)=(96u32,96u32);
@@ -143,6 +173,26 @@ pub fn position(ui:&mut Ui){
     let compact_size=ui.compact_size();
     let layout=island::Layout::sized(work,x_dpi,ui.zoom,placement,height,&widgets,compact_size,|w|
         side_widgets::widget_height(ui,w));
+    let layout=match taskbar_status(ui){
+        Some(taskbar::Status::At(anchor)|taskbar::Status::Full(anchor))=>{
+            // A timer in the caption resizes the pill. Do not move an open island with it.
+            let anchor=INTERACTION.with(|i|{
+                let mut i=i.borrow_mut();
+                let hold=ui.expanded && i.taskbar.as_ref().is_some_and(|a|a.monitor==anchor.monitor && a.up==anchor.up && island::same_rect(a.bar,anchor.bar));
+                if !hold{i.taskbar=Some(anchor);}
+                i.taskbar.clone().unwrap()
+            });
+            layout.from_taskbar(work,anchor.pill,anchor.bar,anchor.up)
+        }
+        // Without a usable taskbar only the notification icon and the shortcut
+        // are left. Open from the lower right corner, never from the top.
+        Some(taskbar::Status::Pending|taskbar::Status::Unavailable)=>{
+            INTERACTION.with(|i|i.borrow_mut().taskbar=None);
+            let edge=RECT{top:work.bottom,..work};
+            layout.from_taskbar(work,RECT{left:work.right-ui.px(56),..edge},edge,true)
+        }
+        None=>{INTERACTION.with(|i|i.borrow_mut().taskbar=None);layout}
+    };
     let host=layout.host;
     island::configure(layout,ui.expanded);
     ui.compact_label();
@@ -331,6 +381,8 @@ pub fn model_tick(ui:&mut Ui){
 }
 pub fn step_height(ui:&mut Ui,dips:i32){
     if !ui.expanded{return}
+    // The arrow keys move the edge the pointer drags.
+    let dips=if island::frame().up{-dips}else{dips};
     let (scale,limit)=island::scale_and_limit();
     let current=(island::frame().expanded_body.bottom as f32/scale).round() as i32;
     let cap=(limit as f32/scale).round() as i32;
@@ -342,7 +394,7 @@ pub fn resize_grip(x:i32,y:i32)->bool{
     if !f.expanded || f.animating{return false}
     let pad=(30.0*scale).round() as i32;
     let h=(12.0*scale).round() as i32;
-    x>=f.body.left+pad && x<f.body.right-pad && y>=f.body.bottom-h && y<f.body.bottom
+    x>=f.body.left+pad && x<f.body.right-pad && if f.up{y>=f.body.top && y<f.body.top+h}else{y>=f.body.bottom-h && y<f.body.bottom}
 }
 pub fn resize_down(ui:&Ui,x:i32,y:i32)->bool{
     if !resize_grip(x,y){return false}
@@ -353,8 +405,13 @@ pub fn resize_down(ui:&Ui,x:i32,y:i32)->bool{
 pub fn resize_move(ui:&mut Ui,x:i32,y:i32)->bool{
     let Some((start,height))=INTERACTION.with(|i|i.borrow().drag) else{return false};
     let mut at=POINT{x,y};unsafe{ClientToScreen(ui.hwnd.0,&mut at);}
+    let mut change=at.y-start;
+    if island::frame().up{
+        // This window moves as it is resized, so client points are out of date.
+        let screen=unsafe{GetMessagePos()};change=start-(screen>>16) as i16 as i32;
+    }
     let (scale,limit)=island::scale_and_limit();
-    let new=((height+at.y-start).min(limit) as f32/scale).round() as i32;
+    let new=((height+change).min(limit) as f32/scale).round() as i32;
     INTERACTION.with(|i|i.borrow_mut().resized_height=Some(new.max(300)));
     position(ui);true
 }
@@ -614,6 +671,8 @@ pub fn check_copy_overlay(ui:&mut Ui){
     if ui.suppressed{visibility(ui,true);}
     if ui.suppressed || focus_blocks(ui){return}
     let body=island::frame().body;
+    // The taskbar pill stands in for a closed island.
+    if body.bottom<=body.top{return}
     let mut point=POINT{x:(body.left+body.right)/2,y:body.top+((body.bottom-body.top)/2).min(ui.px(20))};
     unsafe{
         if IsWindowVisible(ui.hwnd.0)==0 || ClientToScreen(ui.hwnd.0,&mut point)==0{return}
@@ -647,8 +706,10 @@ pub fn visibility(ui:&mut Ui,check_foreground:bool){
     let mut screen=POINT::default();
     if unsafe{GetCursorPos(&mut screen)}==0{return}
     let mut local=screen;unsafe{ScreenToClient(ui.hwnd.0,&mut local);}
-    let over_buddy=belongs_to_island(ui.hwnd.0,unsafe{WindowFromPoint(screen)});
-    let body=over_buddy && island::contains(&island::frame(),local.x,local.y);
+    local.y-=island::frame().drop();
+    let hit=unsafe{WindowFromPoint(screen)};
+    let over_buddy=belongs_to_island(ui.hwnd.0,hit);
+    let body=taskbar::is_pill(hit) || (over_buddy && island::contains(&island::frame(),local.x,local.y));
     let union=body || (over_buddy && side_widgets::contains_screen_point(screen.x,screen.y));
     INTERACTION.with(|i|{let mut state=i.borrow_mut();if state.side_open_hold && state.shortcut_point.is_some_and(|(x,y)|(x-screen.x).abs()>3 || (y-screen.y).abs()>3){
         state.side_open_hold=false;state.pointer_seen=true;

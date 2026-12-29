@@ -36,6 +36,8 @@ pub struct Frame {
     pub animating: bool,
     pub radius: i32,
     pub expanded_body: RECT,
+    /// The island grows upward from a taskbar along the bottom edge.
+    pub up: bool,
 }
 
 impl Frame {
@@ -43,6 +45,13 @@ impl Frame {
         let pad=(6.0*scale).ceil() as i32;
         RECT{left:self.body.left+pad,right:self.body.right-pad,top:(46.0*scale).round() as i32,
             bottom:self.body.bottom-(10.0*scale).round() as i32}
+    }
+    /// How far down the window a moving upward island is shown. Its header leads
+    /// and its square edge stays on the taskbar. Geometry and drawing keep the
+    /// body at the top. The window itself never moves, because Windows can show
+    /// a new position and new pixels in different frames.
+    pub fn drop(&self)->i32{
+        if self.up && self.animating{self.expanded_body.bottom-self.body.bottom}else{0}
     }
     pub fn workspace_offset(&self)->i32{
         (self.body.left+self.body.right-self.expanded_body.left-self.expanded_body.right)/2
@@ -72,6 +81,7 @@ pub struct Layout {
     widgets: Vec<(Widget,RECT)>,
     closed_radius: i32,
     open_radius: i32,
+    up: bool,
 }
 
 pub(crate) const WIDTH_RANGE:(i32,i32)=(50,840);
@@ -119,7 +129,41 @@ impl Layout {
         let card_height=cards.iter().map(|(_,r)|r.bottom).max().unwrap_or(0);
         let widget_view=rect(closed.right+gap,0,visible_width,card_height);
         Self {host,scale,limit,closed,open,widget_view,widgets:cards,
-              closed_radius:(20.0*device).round() as i32,open_radius:(26.0*device).round() as i32}
+              closed_radius:(20.0*device).round() as i32,open_radius:(26.0*device).round() as i32,up:false}
+    }
+    /// Hide the compact island, because the taskbar pill takes its place.
+    pub fn tucked(mut self)->Self{
+        self.closed.bottom=self.closed.top;self
+    }
+    /// Attach the island to a taskbar edge, growing out of the pill. The side
+    /// cards stand on the same edge while the island is closed.
+    pub fn from_taskbar(self,work:RECT,pill:RECT,bar:RECT,up:bool)->Self{
+        let mut layout=self.tucked();
+        let width=layout.open.right-layout.open.left;
+        let height=layout.open.bottom;
+        let margin=(12.0*layout.scale).round() as i32;
+        let least=work.left+margin.min((work.right-work.left-width).max(0)/2);
+        let left=((pill.left+pill.right-width)/2).min(work.right-(least-work.left)-width).max(least);
+        let host_left=left.min(pill.left);
+        layout.host=rect(host_left,if up{bar.top-height}else{bar.bottom},(left+width).max(pill.right)-host_left,height);
+        layout.open=rect(left-host_left,0,width,height);
+        layout.closed=rect(pill.left-host_left,0,pill.right-pill.left,0);
+        layout.up=up;
+        if let (Some(first),Some(last))=(layout.widgets.first(),layout.widgets.last()){
+            let (start,tallest)=(first.1.left,layout.widget_view.bottom);
+            let view=(last.1.right-start).min((work.right-work.left-2*margin).max(1));
+            // Do not follow the pill. A running timer resizes it every second and
+            // can send it to the other side while one of the cards is in use.
+            let x=work.right-margin-view-host_left;
+            // The host is as tall as the open island. Its lower edge is the taskbar.
+            let top=if up{height-tallest}else{0};
+            layout.widget_view=rect(x,top,view,tallest);
+            for (_,card) in &mut layout.widgets{
+                let (w,h)=(card.right-card.left,card.bottom-card.top);
+                *card=rect(card.left-start+x,if up{height-h}else{0},w,h);
+            }
+        }
+        layout
     }
 
     fn sample(&self,p:f32,alpha:f32,expanded:bool,animating:bool)->Frame {
@@ -128,7 +172,7 @@ impl Layout {
                        right:interp(self.closed.right,self.open.right),bottom:interp(self.closed.bottom,self.open.bottom)};
         Frame {body,expanded_body:self.open,progress:p,body_alpha:alpha,header_progress:p,widgets_alpha:255,expanded,animating,
                radius:interp(self.closed_radius,self.open_radius),
-               widgets:if !expanded && !animating{self.widgets.clone()}else{vec![]},widget_view:self.widget_view}
+               widgets:if !expanded && !animating{self.widgets.clone()}else{vec![]},widget_view:self.widget_view,up:self.up}
     }
 }
 
@@ -305,11 +349,12 @@ fn region(frame:&Frame)->HRGN {
     let r=frame.body;
     let rad=frame.radius.min((r.right-r.left)/2).min(r.bottom-r.top).max(0);
     unsafe {
-        // Extending the round rectangle above the surface before clipping puts
-        // the square top edge directly against the display edge.
+        // Extending the round rectangle past the surface before clipping puts
+        // the square edge directly against the display edge or the taskbar.
         let mask=CreateRectRgn(r.left,r.top,r.right,r.bottom);
         if mask.is_null() || rad==0{return mask}
-        let rounded=CreateRoundRectRgn(r.left,r.top-rad,r.right+1,r.bottom+1,rad*2,rad*2);
+        let rounded=if frame.up{CreateRoundRectRgn(r.left,r.top,r.right+1,r.bottom+rad+1,rad*2,rad*2)}
+            else{CreateRoundRectRgn(r.left,r.top-rad,r.right+1,r.bottom+1,rad*2,rad*2)};
         if rounded.is_null(){return mask}
         CombineRgn(mask,mask,rounded,windows_sys::Win32::Graphics::Gdi::RGN_AND);
         DeleteObject(rounded);
@@ -329,6 +374,8 @@ pub fn apply_region(hwnd:HWND,frame:&Frame){
 pub fn contains(frame:&Frame,x:i32,y:i32)->bool{
     let r=frame.body;
     if x<r.left || x>=r.right || y<r.top || y>=r.bottom{return false}
+    // Mirror an upward island, whose rounded corners are at the top.
+    let y=if frame.up{r.top+r.bottom-1-y}else{y};
     let rad=frame.radius.min((r.right-r.left)/2).min(r.bottom-r.top).max(0);
     if y<r.bottom-rad || (x>=r.left+rad && x<r.right-rad){return true}
     let cx=if x<r.left+rad{r.left+rad}else{r.right-rad};
@@ -367,6 +414,67 @@ mod tests {
         let tiny=Layout::new(rect(0,0,500,300),192,175,Placement::Center,2000,&[]);
         assert!(tiny.open.right-tiny.open.left<=500);
         assert_eq!(tiny.open.bottom,270);
+    }
+
+    #[test]
+    fn taskbar_island_grows_from_the_pill_and_stays_attached_and_on_screen(){
+        let work=rect(0,0,1280,752);
+        let bar=rect(0,752,1280,48);
+        let layout=|pill:RECT,bar:RECT,work:RECT,up|Layout::sized(work,96,100,Placement::Center,300,&[],(180,40),Widget::default_height).from_taskbar(work,pill,bar,up);
+        let pill=rect(912,756,180,40);
+        let up=layout(pill,bar,work,true);
+        assert_eq!((up.host.left,up.host.top,up.host.right,up.host.bottom),(428,452,1268,752),"clamped to the right margin");
+        for step in 0..=10{
+            let f=up.sample(step as f32/10.,1.,true,step<10);
+            assert_eq!(up.host.top+f.drop()+f.body.bottom,752,"the square edge never leaves the taskbar");
+            assert!(up.host.left+f.body.left>=0 && up.host.left+f.body.right<=1268);
+        }
+        let closed=up.sample(0.,0.,false,false);
+        assert_eq!((up.host.left+closed.body.left,closed.body.right-closed.body.left,closed.body.bottom),(912,180,0));
+        assert!(!contains(&closed,closed.body.left+20,0),"the closed island takes no input");
+        let open=up.sample(1.,1.,true,false);
+        assert!(!contains(&open,open.body.left,0) && contains(&open,open.body.left,299));
+        // A pill on the far left, and a taskbar along the top edge.
+        let left=layout(rect(6,756,180,40),bar,work,true);
+        assert_eq!((left.host.left,left.open.left,left.closed.left),(6,6,0));
+        let down=layout(rect(912,4,180,40),rect(0,0,1280,48),rect(0,48,1280,752),false);
+        assert_eq!(down.sample(0.5,1.,true,true).drop(),0);
+        let f=down.sample(1.,1.,true,false);
+        assert_eq!((down.host.top,down.host.bottom),(48,348));
+        assert!(contains(&f,f.body.left,0) && !contains(&f,f.body.left,299));
+        // Opening is centered on the pill when there is room on both sides.
+        let wide=layout(rect(1700,1396,200,40),rect(0,1392,2560,48),rect(0,0,2560,1392),true);
+        assert_eq!(wide.host.left+wide.open.left,1380);
+    }
+
+    #[test]
+    fn side_cards_stand_on_the_taskbar_and_stay_on_screen(){
+        let kinds=[Widget::Camera,Widget::Focus,Widget::Note];
+        let heights=|w:Widget|match w{Widget::Focus=>200,w=>w.default_height()};
+        let layout=|kinds:&[Widget],pill:RECT,bar:RECT,work:RECT,up|
+            Layout::sized(work,96,100,Placement::Center,300,kinds,(180,40),heights).from_taskbar(work,pill,bar,up);
+        let screen=|l:&Layout,r:RECT|(r.left+l.host.left,r.top+l.host.top,r.right+l.host.left,r.bottom+l.host.top);
+        let (bar,work)=(rect(0,1392,2560,48),rect(0,0,2560,1392));
+        let l=layout(&kinds,rect(1700,1396,200,40),bar,work,true);
+        let f=l.sample(0.,0.,false,false);
+        // Cards keep their sizes and spacing, and all rest on the taskbar.
+        assert_eq!(screen(&l,f.widgets[0].1),(1440,1352,1732,1392));
+        assert_eq!(screen(&l,f.widgets[1].1),(1740,1192,2140,1392));
+        assert_eq!(screen(&l,f.widgets[2].1),(2148,992,2548,1392));
+        assert_eq!(screen(&l,f.widget_view),(1440,992,2548,1392));
+        assert!(l.sample(1.,1.,true,false).widgets.is_empty());
+        // They stay there when the pill grows or moves to the left side.
+        for pill in [rect(912,756,180,40),rect(880,756,212,40),rect(6,756,300,40)]{
+            let l=layout(&kinds[2..],pill,rect(0,752,1280,48),rect(0,0,1280,752),true);
+            assert_eq!(screen(&l,l.widget_view),(868,352,1268,752));
+        }
+        // A strip wider than the screen scrolls instead of leaving it.
+        let l=layout(&kinds,rect(700,756,180,40),rect(0,752,900,48),rect(0,0,900,752),true);
+        assert_eq!(screen(&l,l.widget_view),(12,352,888,752));
+        // Below a taskbar along the top edge they hang as before.
+        let l=layout(&kinds,rect(912,4,180,40),rect(0,0,1280,48),rect(0,48,1280,800),false);
+        let f=l.sample(0.,0.,false,false);
+        assert!(f.widgets.iter().all(|w|w.1.top+l.host.top==48));
     }
 
     #[test]
