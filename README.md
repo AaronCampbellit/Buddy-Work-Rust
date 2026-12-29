@@ -4,12 +4,14 @@
 
 Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the tray icon and choose **Workspaces** to open a page.
 
-**[Windows 11 x64 installer][setup]** · [Portable ZIP][portable] · [Unsigned MSIX][msix] · [SHA-256 checksums][checksums] · [Prerelease notes][release]
+**[Download Buddy 0.1.1-beta.67 for Windows 11 x64][setup]** · [Portable ZIP][portable] · [Unsigned MSIX][msix] · [SHA-256 checksums][checksums] · [Prerelease notes][release]
 
-All three downloads include the Rust virtual camera, faster background blur and replacement, and a native Classic Outlook reader. Quit Buddy before upgrading. Run the installer or extract the entire portable ZIP to a new folder and run `Buddy\Buddy.exe`. Both use your existing Buddy Work profile.
+Already running beta.66 or the earlier camera preview? Choose **Settings → General → Check now** to find beta.67. Quit Buddy before upgrading. Run the installer or extract the entire portable ZIP to a new folder and run `Buddy\Buddy.exe`. Both use your existing Buddy Work profile.
 
-- **Camera** — If you already use Buddy Camera, close camera clients, stop the output and choose **Install camera component** in the camera studio to upgrade the shared Windows component. Windows requests administrator approval.
-- **Calendar** — Open Classic Outlook, sign in, and enable **Settings → General → Classic Outlook calendar**.
+## Changes in beta.67
+
+- **Virtual camera** — Buddy now uses a Rust host and Windows camera source. Background blur and replacement run faster with the same local AI model. If you already use Buddy Camera, close camera clients, stop the output and choose **Install camera component** in the camera studio to upgrade the shared Windows component. Windows requests administrator approval.
+- **Calendar** — Buddy now reads your calendar through a Rust worker without launching PowerShell. Open Classic Outlook, sign in, and enable **Settings → General → Classic Outlook calendar**.
 
 [Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
 
@@ -318,7 +320,7 @@ Windows lists the app as **Buddy** in Start and Installed apps. If another editi
 
 The unsigned [installer][setup] runs under your Windows user account. The app folder uses about 46 MB, including 25 MB of camera files and 12 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data.
 
-The [unsigned MSIX][msix] requires signing before deployment. This preview keeps the beta.66 package version (`0.1.1.66`), so an existing beta.66 MSIX installation will see the same version. Use the [checksums][checksums] to identify the preview files.
+The [unsigned MSIX][msix] has package version `0.1.1.67`. Organizations can sign and deploy it as an upgrade to `0.1.1.66` using the same package identity.
 
 Windows encrypts saved notes and clipboard history for the current user. OCR runs on your device. Reading other apps’ notifications requires Windows consent, and registering the optional virtual camera can require administrator approval. [Feature permissions](native-rust/README.md#features-and-access)
 
@@ -326,11 +328,11 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Build the [app](native-rust/) and [virtual camera](camera/README.md) from this checkout on Windows x64. The camera builds separately because Windows loads its Media Foundation source DLL and Buddy launches its host process. The packager includes both with the app. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-bc95a62/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-bc95a62/Buddy-Work-Native-Preview-x64.zip
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.67/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.67/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/preview-bc95a62
-[msix]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-bc95a62/Buddy-x64-unsigned.msix
-[checksums]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-bc95a62/checksums.sha256
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.67
+[msix]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.67/Buddy-x64-unsigned.msix
+[checksums]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.67/checksums.sha256
 
 [pages-video]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Workspaces.mp4
