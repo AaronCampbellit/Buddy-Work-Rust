@@ -1,0 +1,9 @@
+/upstream/
+/out/
+/work/
+*.obj
+*.pdb
+*.ilk
+/tools/remote.py
+/target/
+/fixtures/

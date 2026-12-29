@@ -1,0 +1,22 @@
+Buddy Camera    /    Rust preview for Windows 11 x64
+
+Extract the entire zip. Open a terminal in the extracted directory and run
+
+    .\BuddyCameraHost.exe --self-test-quality
+    .\BuddyCameraHost.exe --self-test-demand
+
+Both should report "ok":true. The demand test loads the Rust source in
+this folder and checks two real Media Foundation readers with test frames.
+It needs no physical webcam or installation.
+
+To test AI with a local photo, choose a portrait with some background.
+
+    .\BuddyCameraHost.exe --self-test-background .\portrait.png .\previews
+
+To compare timings, unpack the optional benchmark zip here and run
+
+    .\BuddyCameraHost.exe --benchmark .\fixtures .\trial.csv
+
+This is a development build. Running --install will ask for elevation
+and replace the registered Buddy camera component. Skip that for these
+tests. Read README.md and RESULTS.md for scope and limitations.

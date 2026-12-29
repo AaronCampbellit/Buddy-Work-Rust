@@ -1,0 +1,22 @@
+{
+  "runtime": {
+    "version": "1.31.0",
+    "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/onnxruntime-win-x64-1.31.0.zip",
+    "sha256": "3958d8a44984160692c1b4ffd0de3cb48f8c39f9d34bb31e433db06e30b82195"
+  },
+  "model": {
+    "name": "OpenCV Zoo PPHumanSeg 2023mar",
+    "commit": "47534e27c9851bb1128ccc0102f1145e27f23f98",
+    "url": "https://media.githubusercontent.com/media/opencv/opencv_zoo/47534e27c9851bb1128ccc0102f1145e27f23f98/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx",
+    "sha256": "552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24",
+    "licenseUrl": "https://raw.githubusercontent.com/opencv/opencv_zoo/47534e27c9851bb1128ccc0102f1145e27f23f98/models/human_segmentation_pphumanseg/LICENSE"
+  },
+  "hashes": {
+    "ONNX-RUNTIME-LICENSE.txt": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674",
+    "ONNX-RUNTIME-NOTICES.txt": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622",
+    "PERSON-MODEL-LICENSE.txt": "d9cf3b547fa4232fb9285f2db52e909f10f00781aaf64a6d0bb90c55149f1363",
+    "onnxruntime.dll": "0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c",
+    "onnxruntime_providers_shared.dll": "e45d471ea2a842b268c51291b96d53568b0dae10807f43d1fb7dc0eb84e83723",
+    "person-segmentation.onnx": "552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24"
+  }
+}
