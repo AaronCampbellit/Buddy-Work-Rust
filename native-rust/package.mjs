@@ -4,6 +4,7 @@ import {createHash} from "node:crypto";
 import {access, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from "node:fs/promises";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
+import {isDeepStrictEqual} from "node:util";
 
 const here = fileURLToPath(new URL(".",import.meta.url));
 const repo = path.dirname(path.resolve(here));
@@ -41,6 +42,8 @@ const version=pkg.version;
 const pin=JSON.parse(await readFile(path.join(repo,"camera-component.json"),"utf8"));
 const cameraManifest=JSON.parse(await readFile(path.join(camera,"component-manifest.json"),"utf8"));
 if(cameraManifest.repository!==pin.repository || cameraManifest.commit!==pin.commit) throw Error("Incorrect camera component.");
+const embeddedCamera=JSON.parse(await readFile(path.join(here,"src/devices/component-manifest.json"),"utf8"));
+if(!isDeepStrictEqual(cameraManifest,embeddedCamera)) throw Error("Camera payload differs from Buddy's embedded manifest. Update the pin and rebuild Buddy.");
 await mkdir(path.dirname(output),{recursive:true});
 await mkdir(output);
 const work=await mkdtemp(path.join(output,"pack-"));

@@ -1,9 +1,9 @@
 {
   "repository": "https://github.com/AaronCampbellit/buddy-virtual-camera.git",
-  "commit": "9d87c96dfe82484835b13eb9f61a6ac22f7634b2",
+  "commit": "dbabdc667bb3fe20bc4528723a8aee6a189ad01e",
   "hashes": {
-    "BuddyCameraHost.exe": "61cc5af787a7f6afacff2d08edcff6621d7b421b99992c344f6340d108d09208",
-    "BuddyCameraSource.dll": "4dc11334d7697db42075a2d6ee8b0730f7e3b61bb066192eb30263a4136432d2",
+    "BuddyCameraHost.exe": "77e1e8acb9bfb0370ff9c4f4182590407cbcb04fcb14386985485123aaa3afce",
+    "BuddyCameraSource.dll": "865557eb228f54b0b8294a8b96d242aa78032cb35ee905ad56c894cee09e0bc1",
     "ai/onnxruntime.dll": "0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c",
     "ai/onnxruntime_providers_shared.dll": "e45d471ea2a842b268c51291b96d53568b0dae10807f43d1fb7dc0eb84e83723",
     "ai/person-segmentation.onnx": "552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24",
