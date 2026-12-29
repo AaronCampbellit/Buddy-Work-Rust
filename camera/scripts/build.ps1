@@ -1,4 +1,5 @@
-param([string] $OutDir = "$PSScriptRoot\..\out", [switch]$BinariesOnly)
+param([string] $OutDir = "$PSScriptRoot\..\out", [switch]$BinariesOnly, [switch]$UpdateBuddyManifest)
+if ($BinariesOnly -and $UpdateBuddyManifest) { throw 'Updating Buddy requires a full camera payload.' }
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
@@ -10,22 +11,19 @@ try {
     Copy-Item -LiteralPath target\release\BuddyCameraHost.exe,target\release\BuddyCameraSource.dll -Destination $OutDir
     if (!$BinariesOnly) {
         & "$PSScriptRoot\prepare-ai.ps1" -OutDir (Join-Path $OutDir 'ai') | Out-Null
-        if (Test-Path .git) {
-            $revision = git rev-parse HEAD
-            if ($LASTEXITCODE -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Cannot identify camera revision' }
-            $hashes = [ordered]@{}
-            $files = @('BuddyCameraHost.exe', 'BuddyCameraSource.dll', 'ai/manifest.json')
-            $deps = Get-Content -Raw -LiteralPath ai-dependencies.json | ConvertFrom-Json
-            $files += @($deps.hashes.PSObject.Properties | ForEach-Object { 'ai/' + $_.Name })
-            foreach ($relative in $files) {
-                $hashes[$relative] = (Get-FileHash -LiteralPath (Join-Path $OutDir $relative)).Hash.ToLowerInvariant()
-            }
-            $meta = [ordered]@{
-                repository = 'https://github.com/AaronCampbellit/buddy-virtual-camera.git'
-                commit = $revision
-                hashes = $hashes
-            }
-            [IO.File]::WriteAllText((Join-Path (Resolve-Path $OutDir) 'component-manifest.json'), ($meta | ConvertTo-Json -Depth 4))
+        # The camera lives inside the Buddy tree. Source archives work without Git too.
+        $hashes = [ordered]@{}
+        $files = @('BuddyCameraHost.exe', 'BuddyCameraSource.dll', 'ai/manifest.json')
+        $deps = Get-Content -Raw -LiteralPath ai-dependencies.json | ConvertFrom-Json
+        $files += @($deps.hashes.PSObject.Properties | ForEach-Object { 'ai/' + $_.Name })
+        foreach ($relative in $files) {
+            $hashes[$relative] = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $OutDir $relative)).Hash.ToLowerInvariant()
+        }
+        $manifest = Join-Path (Resolve-Path -LiteralPath $OutDir) 'component-manifest.json'
+        $json = @{ hashes = $hashes } | ConvertTo-Json -Depth 4
+        [IO.File]::WriteAllText($manifest, $json)
+        if ($UpdateBuddyManifest) {
+            Copy-Item -LiteralPath $manifest -Destination "$PSScriptRoot\..\..\native-rust\src\devices\component-manifest.json"
         }
     }
 } finally { Pop-Location }

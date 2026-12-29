@@ -1,6 +1,6 @@
 # Buddy
 
-Buddy.exe implements the work edition with Win32 controls, native Windows services, local OCR, and an independent per-user profile. It can run alongside the Electron and WebView2 editions. The camera studio uses the same pinned Buddy Camera component as those editions. The Rust app does not use Electron, a WebView2 browser process, or Microsoft Graph. Zen browser integration is excluded.
+Buddy.exe implements the work edition with Win32 controls, native Windows services, local OCR, and an independent per-user profile. It can run alongside the Electron and WebView2 editions. The camera studio uses the [Rust camera host and Windows source](../camera/README.md) in this repository. The Rust app does not use Electron, a WebView2 browser process, or Microsoft Graph. Zen browser integration is excluded.
 
 ## Features and access
 
@@ -32,17 +32,22 @@ On a development machine with Classic Outlook closed, run `build.cmd test --rele
 
 The build uses an installed MSVC Rust toolchain, Visual Studio C++ build tools, and Windows SDK. Packaging also uses Node.js, NSIS and the SDK MakeAppx tool. Build helpers are developer dependencies.
 
-From this directory in a Windows command prompt:
+Start in the repository root in a Windows x64 developer PowerShell session with Cargo on PATH. Use a new output directory. The first command builds the camera, verifies its AI dependencies and updates Buddy's tracked camera hashes. Review those changes before building the app. Local builds can produce different hashes even with the same source.
 
-```bat
-build.cmd build --release --locked
-build.cmd test --release --locked
-node package.mjs "C:\staging\buddy-native-release" "C:\staging\verified-camera"
+```powershell
+.\camera\scripts\build.ps1 -UpdateBuddyManifest
+git diff -- native-rust/src/devices/component-manifest.json
+Set-Location native-rust
+.\build.cmd build --release --locked
+.\build.cmd test --release --locked
+node package.mjs "C:\staging\buddy-native-release"
 ```
 
-Supply a new output directory and a camera component matching the repository and commit in ../camera-component.json. The packager checks every camera payload digest. It stages the pinned OCR models and third-party notices and outputs a per-user installer, portable ZIP, unsigned MSIX and unpacked payload. For offline model staging, set BUDDY_OCR_MODELS to a directory containing the two matching ONNX files. BUDDY_NSIS_PATH and BUDDY_MAKEAPPX can point to existing compilers. BUDDY_MSIX_PUBLISHER sets the intended certificate subject before packaging.
+The packager reads `camera/out` from the repository root by default. To reuse the published camera with the original tracked hashes, skip the camera build and pass the extracted directory as the second argument to `node package.mjs`, for example `"C:\staging\Buddy\camera"`. The packager checks the camera files against the tracked hashes and checks that Buddy.exe contains those hashes. Buddy repeats the file checks before installation.
 
-Buddy also embeds `src/devices/component-manifest.json` to verify the camera before installation. The packager checks that the supplied manifest matches that file. For this preview, the extracted `Buddy\camera` directory is the pinned payload. When building a replacement, review the new camera build and its digests, update both pins, then rebuild Buddy. A fresh local build can change the binary hashes.
+To test camera packaging from `native-rust`, set `$env:BUDDY_TEST_PAYLOAD` to the full path of an extracted `Buddy` directory that matches the tracked hashes. Run `node --test tests/package-camera.test.mjs`. The test verifies the packaged files and checks rejection of a stale application, mismatched hashes, modified binaries and missing files.
+
+Packaging includes the OCR models and third-party notices and outputs a per-user installer, portable ZIP, unsigned MSIX and unpacked payload. For offline OCR model staging, set BUDDY_OCR_MODELS to a directory containing the two matching ONNX files. BUDDY_NSIS_PATH and BUDDY_MAKEAPPX can point to existing compilers. BUDDY_MSIX_PUBLISHER sets the intended certificate subject before packaging.
 
 To test the installed camera on a Windows 11 development machine, close camera clients and use a matching installation. Build with `build.cmd test --release --locked --test camera_payload --no-run`. Copy the reported test executable into a new test directory as `camera_payload.exe` and place the packaged `camera` folder beside it. Run `camera_payload.exe --include-ignored`. This exercises the actual helper protocol with a generated input, checks the installed host against the package, and tests two readers, previews and camera controls. Verify the registered DLL separately because the two-reader test loads the packaged DLL directly.
 

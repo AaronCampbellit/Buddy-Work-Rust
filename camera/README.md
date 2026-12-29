@@ -1,10 +1,10 @@
 # Buddy Camera for Windows 11 x64
 
-This experimental Rust port replaces the Buddy Camera host and in-process Media Foundation source from [9d87c96](https://github.com/AaronCampbellit/buddy-virtual-camera/tree/9d87c96dfe82484835b13eb9f61a6ac22f7634b2). The six operations from the Blood experiment are in src/pixels.rs. The source and host use Rust with the Windows APIs. The optional AI effects load the original ONNX Runtime 1.31.0 and OpenCV Zoo PPHumanSeg weights. No Blood library, Buddy C++ helper or C++ source build is required.
+Buddy's virtual camera builds from this directory as a Rust host process and an in-process Media Foundation source DLL. The six operations from the Blood experiment are in src/pixels.rs. The source and host use Rust with the Windows APIs. The optional AI effects load the original ONNX Runtime 1.31.0 and OpenCV Zoo PPHumanSeg weights. No Blood library, Buddy C++ helper or C++ source build is required.
 
 ## Try the packaged build
 
-Use the Windows zip for the ready-to-test binaries. Extract it into a new folder. Open a terminal there and run these commands.
+Extract the [Buddy Work portable ZIP](../README.md) to a new folder. Open a terminal in `Buddy\camera` and run these commands. For a local build, use `camera\out` instead.
 
 ~~~powershell
 .\BuddyCameraHost.exe --self-test-quality
@@ -36,7 +36,7 @@ To repeat the timing test, extract the benchmark zip alongside the executable so
 
 ## Build
 
-Use the Windows x64 MSVC Rust toolchain, MSVC linker and Windows SDK. The tested compiler was rustc 1.100.0. Cargo.lock pins Rust dependencies. The Windows build uses MSVC linking tools. The two executables use static CRT linkage in the packaged build. To build from an ordinary developer terminal, run the following commands.
+Use the Windows x64 MSVC Rust toolchain, MSVC linker and Windows SDK. The tested compiler was rustc 1.100.0. Cargo.lock pins Rust dependencies. The Windows build uses MSVC linking tools. The host and source DLL use static CRT linkage in the packaged build. Run these commands from `camera/` in a Windows x64 developer terminal.
 
 ~~~powershell
 cargo test --locked --release
@@ -45,6 +45,8 @@ cargo rustc --locked --release --bin BuddyCameraHost -- -C target-feature=+crt-s
 ~~~
 
 The artifacts are in target\release. Put the verified ai directory from the binary package beside the host for AI tests. On systems that allow local scripts, scripts/build.ps1 automates both builds and prepares the pinned AI payload under out. The manual Cargo commands were tested on the development VM. The script entry point was not run there.
+
+The optional `tests/buddy*-windows.mjs` scripts exercise compatibility with the older Electron app and require its external fixtures. The Rust app has its own [camera integration test](../native-rust/tests/camera_payload.rs).
 
 ## Integration and limitations
 
@@ -60,4 +62,4 @@ The host still runs the same segmentation model on every frame. It groups contig
 
 Run the existing benchmark command against the original reference fixtures when comparing this revision. The benchmark verifies the input tensor and records differing output bytes for every measured frame. Check the tail of the frame-time distribution as well as the median. The historical timings in RESULTS.md predate this optimization.
 
-See [PROTOCOL.md](PROTOCOL.md) for the command format and [RESULTS.md](RESULTS.md) for processing benchmarks. To stage this camera with Buddy Work, use the commit and hashes written to out/component-manifest.json. The app checks the component revision and verifies the exact payload. Keep both the application pin and embedded component manifest aligned when rebuilding.
+See [PROTOCOL.md](PROTOCOL.md) for the command format and [RESULTS.md](RESULTS.md) for processing benchmarks. Follow the [Buddy packaging instructions](../native-rust/README.md#build-and-package-on-windows-x64) to update the hashes embedded in Buddy and stage a verified build.

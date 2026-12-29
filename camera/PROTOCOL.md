@@ -1,6 +1,6 @@
 # Buddy Camera — Windows preview
 
-A small Windows 11 Media Foundation virtual camera with scenes, live input switching, overlays, picture-in-picture, freeze, person blur/replacement, chroma-key backgrounds, and editable standby screens, developed independently of Buddy. Buddy controls it through a line-oriented child-process protocol. macOS is a future adapter.
+A small Windows 11 Media Foundation virtual camera with scenes, live input switching, overlays, picture-in-picture, freeze, person blur/replacement, chroma-key backgrounds, and editable standby screens. Buddy controls the camera host through a line-oriented child-process protocol.
 
 See [the Rust build guide](README.md) for compilation and installation.
 

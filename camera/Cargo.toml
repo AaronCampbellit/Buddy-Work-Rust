@@ -27,4 +27,3 @@ image = { version = "0.25", default-features = false, features = ["png","jpeg","
 
 [profile.release]
 codegen-units = 1
-

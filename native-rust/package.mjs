@@ -1,19 +1,18 @@
-// node package.mjs <new-output-directory> <pinned-camera-directory> [compiled-BuddyRust.exe]
+// node package.mjs <new-output-directory> [camera-directory] [compiled-BuddyRust.exe]
 import {spawnSync} from "node:child_process";
-import {createHash} from "node:crypto";
+import {stageCamera} from "./packaging/camera.mjs";
 import {access, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from "node:fs/promises";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
-import {isDeepStrictEqual} from "node:util";
 
 const here = fileURLToPath(new URL(".",import.meta.url));
 const repo = path.dirname(path.resolve(here));
 const [, , outputArg, cameraArg, binaryArg] = process.argv;
-if (process.platform !== "win32" || !outputArg || !cameraArg) {
-  throw Error("Supply a fresh Windows output directory and the pinned camera payload.");
+if (process.platform !== "win32" || !outputArg) {
+  throw Error("Supply a fresh Windows output directory.");
 }
 const output = path.resolve(outputArg);
-const camera = path.resolve(cameraArg);
+const camera = path.resolve(cameraArg ?? path.join(repo,"camera/out"));
 const binary = binaryArg ? path.resolve(binaryArg) : path.join(here,"target/release/BuddyRust.exe");
 const app = path.join(output,"Buddy");
 await access(binary);
@@ -39,11 +38,6 @@ const meta = JSON.parse(run(cargo,["metadata","--locked","--offline","--format-v
 const pkg=meta.packages.find(p=>p.name==="buddy-work-native");
 if(!pkg)throw Error("Unable to find Buddy in the crate metadata.");
 const version=pkg.version;
-const pin=JSON.parse(await readFile(path.join(repo,"camera-component.json"),"utf8"));
-const cameraManifest=JSON.parse(await readFile(path.join(camera,"component-manifest.json"),"utf8"));
-if(cameraManifest.repository!==pin.repository || cameraManifest.commit!==pin.commit) throw Error("Incorrect camera component.");
-const embeddedCamera=JSON.parse(await readFile(path.join(here,"src/devices/component-manifest.json"),"utf8"));
-if(!isDeepStrictEqual(cameraManifest,embeddedCamera)) throw Error("Camera payload differs from Buddy's embedded manifest. Update the pin and rebuild Buddy.");
 await mkdir(path.dirname(output),{recursive:true});
 await mkdir(output);
 const work=await mkdtemp(path.join(output,"pack-"));
@@ -52,13 +46,7 @@ try {
   await copyFile(binary,path.join(app,"Buddy.exe"));
   // Use a distinct shell icon path so an upgrade replaces cached executable icons.
   await copyFile(path.join(here,"buddy.ico"),path.join(app,"Buddy.ico"));
-  for (const relative of ["BuddyCameraHost.exe","BuddyCameraSource.dll","ai/manifest.json","ai/onnxruntime.dll","ai/onnxruntime_providers_shared.dll","ai/person-segmentation.onnx","ai/ONNX-RUNTIME-LICENSE.txt","ai/ONNX-RUNTIME-NOTICES.txt","ai/PERSON-MODEL-LICENSE.txt"]) {
-    const buf=await readFile(path.join(camera,relative));
-    if(createHash("sha256").update(buf).digest("hex")!==cameraManifest.hashes[relative]) throw Error("Camera verification failed for "+relative);
-    const file=path.join(app,"camera",relative);
-    await mkdir(path.dirname(file),{recursive:true});await writeFile(file,buf);
-  }
-  await copyFile(path.join(camera,"component-manifest.json"),path.join(app,"camera/component-manifest.json"));
+  await stageCamera(camera,app);
   const models=path.join(app,"models");
   if(process.env.BUDDY_OCR_MODELS) {
     await mkdir(models);

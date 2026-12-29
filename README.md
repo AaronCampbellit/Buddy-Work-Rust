@@ -324,7 +324,7 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 ## Build from source
 
-Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
+Build the [app](native-rust/) and [virtual camera](camera/README.md) from this checkout on Windows x64. The camera builds separately because Windows loads its Media Foundation source DLL and Buddy launches its host process. The packager includes both with the app. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
 [setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.66/Buddy-Setup-x64.exe
 [portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-bc95a62/Buddy-Work-Native-Preview-x64.zip

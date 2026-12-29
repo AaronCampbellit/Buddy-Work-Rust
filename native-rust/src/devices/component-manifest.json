@@ -1,6 +1,4 @@
 {
-  "repository": "https://github.com/AaronCampbellit/buddy-virtual-camera.git",
-  "commit": "ba13cab761d93b7129a374f026935555a55a9003",
   "hashes": {
     "BuddyCameraHost.exe": "29974d7f6c70e587a490ac5d5444448a29cc99e12a2f81812c366b1a2faa58ff",
     "BuddyCameraSource.dll": "865557eb228f54b0b8294a8b96d242aa78032cb35ee905ad56c894cee09e0bc1",
