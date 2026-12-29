@@ -2,11 +2,17 @@
 
 # Buddy
 
-Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the tray icon and choose **Workspaces** to open a page.
+Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop, or in a small pill inside the Windows 11 taskbar. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the tray icon and choose **Workspaces** to open a page.
 
-**[Download Buddy 0.1.1-beta.67 for Windows 11 x64][setup]** · [Portable ZIP][portable] · [Unsigned MSIX][msix] · [SHA-256 checksums][checksums] · [Prerelease notes][release]
+**[Download Buddy 0.1.1-beta.68 for Windows 11 x64][setup]** · [Portable ZIP][portable] · [Unsigned MSIX][msix] · [SHA-256 checksums][checksums] · [Prerelease notes][release]
 
-Already running beta.66 or the earlier camera preview? Choose **Settings → General → Check now** to find beta.67. Quit Buddy before upgrading. Run the installer or extract the entire portable ZIP to a new folder and run `Buddy\Buddy.exe`. Both use your existing Buddy Work profile.
+Already running an earlier beta? Choose **Settings → General → Check now** to find beta.68. Quit Buddy before upgrading. Run the installer or extract the entire portable ZIP to a new folder and run `Buddy\Buddy.exe`. Both use your existing Buddy Work profile.
+
+## Changes in beta.68
+
+- **Taskbar pill** — Buddy can sit inside the Windows 11 taskbar. Choose **Settings → Island → Placement → taskbar**. Hover over or click the pill to open Buddy from the taskbar, using the same opening mode as before. The top of the screen remains the default.
+- **When the taskbar is full** — The pill sits beside the notification area and moves to the left side if it doesn’t fit there. If neither side has room, only the tray icon stays. Click it to open Buddy from the taskbar corner. The pill returns when space frees up.
+- **Side widgets** — With the taskbar pill, widgets stand on the taskbar at the right side of the screen. In every placement, they no longer jump or flicker while a timer runs, and paging through them no longer leaves pieces behind.
 
 ## Changes in beta.67
 
@@ -269,7 +275,7 @@ Choose a **Background**, add a **Name & logo**, or configure **Picture-in-pictur
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/appearance.png"><img src="docs/screenshots/appearance.png" width="390" alt="Appearance settings with custom color swatches for the accent, background, fields and text"></a>
 </p>
 
-**Island** sets the monitor, opening mode, and placement. **Notifications** controls preview privacy, grouping, and duration.
+**Island** sets the monitor, opening mode, and placement, including the [taskbar pill](#changes-in-beta68). **Notifications** controls preview privacy, grouping, and duration.
 
 <p>
   <a href="https://raw.githubusercontent.com/AaronCampbellit/Buddy-Work-Rust/main/docs/screenshots/settings-island.png"><img src="docs/screenshots/settings-island.png" width="390" alt="Island settings with display, top-center placement and click-to-open mode"></a>
@@ -320,7 +326,7 @@ Windows lists the app as **Buddy** in Start and Installed apps. If another editi
 
 The unsigned [installer][setup] runs under your Windows user account. The app folder uses about 46 MB, including 25 MB of camera files and 12 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data.
 
-The [unsigned MSIX][msix] has package version `0.1.1.67`. Organizations can sign and deploy it as an upgrade to `0.1.1.66` using the same package identity.
+The [unsigned MSIX][msix] has package version `0.1.1.68`. Organizations can sign and deploy it as an upgrade to `0.1.1.67` using the same package identity.
 
 Windows encrypts saved notes and clipboard history for the current user. OCR runs on your device. Reading other apps’ notifications requires Windows consent, and registering the optional virtual camera can require administrator approval. [Feature permissions](native-rust/README.md#features-and-access)
 
@@ -328,11 +334,11 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 
 Build the [app](native-rust/) and [virtual camera](camera/README.md) from this checkout on Windows x64. The camera builds separately because Windows loads its Media Foundation source DLL and Buddy launches its host process. The packager includes both with the app. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
-[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.67/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.67/Buddy-Portable-x64.zip
+[setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.68/Buddy-Setup-x64.exe
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.68/Buddy-Portable-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.67
-[msix]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.67/Buddy-x64-unsigned.msix
-[checksums]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.67/checksums.sha256
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.68
+[msix]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.68/Buddy-x64-unsigned.msix
+[checksums]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.68/checksums.sha256
 
 [pages-video]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Workspaces.mp4
