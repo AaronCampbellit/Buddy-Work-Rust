@@ -572,7 +572,11 @@ fn run()->Result<(),String>{unsafe{
     }
     WINDOW.with(|s|{s.borrow_mut().take();});CoUninitialize();if !mutex.is_null(){CloseHandle(mutex);}Ok(())
 }}
-fn main(){if let Err(e)=run(){unsafe{MessageBoxW(null_mut(),wide(&e).as_ptr(),wide("Buddy").as_ptr(),MB_ICONERROR);}}}
+fn main(){
+    if std::env::args_os().nth(1).is_some_and(|a|a=="--outlook-reader"){
+        std::process::exit(ui::calendar::worker());
+    }
+    if let Err(e)=run(){unsafe{MessageBoxW(null_mut(),wide(&e).as_ptr(),wide("Buddy").as_ptr(),MB_ICONERROR);}}}
 
 #[cfg(test)]
 mod fade_tests {

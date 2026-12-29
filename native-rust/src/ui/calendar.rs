@@ -1,6 +1,8 @@
 //! The calendar only exists in memory. Dropping a request disconnects its
 //! receiver so results cannot repopulate a disabled tab or a different week.
 mod date;
+mod outlook;
+pub(crate) use outlook::worker;
 use date::{Date,WEEKDAYS};
 mod fiscal;
 use fiscal::{Fiscal,Period};
@@ -21,7 +23,7 @@ const CELL:u16=4000;
 const END:u16=CELL+42;
 const TITLES:[&str;11]=["Previous","Today","Next","Refresh","Back","Open link","","Week","Month","Year","Fiscal year"];
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Serialize,serde::Deserialize)]
 struct Event {id:String,first:i32,last:i32,ends:u64,subject:String,when:String,location:String,body:Option<String>}
 impl Event{
     fn on(&self,d:Date)->bool{(self.first..=self.last).contains(&d.key())}
@@ -48,18 +50,15 @@ impl Event{
         result
     }
 }
-#[derive(Default,serde::Deserialize)]
+#[derive(Default,serde::Serialize,serde::Deserialize)]
 struct Schedule{more:bool,events:Vec<Event>}
 type ResultSchedule=Result<Schedule,String>;
 fn read_schedule(start:Date,selected:Date,one_day:bool,cancel:mpsc::Receiver<()>)->ResultSchedule{
-    let date=|d:Date|format!("{},{},{}",d.year,d.month,d.day);
-    let script=include_str!("calendar.ps1").replace("GRID_START",&date(start))
-        .replace("WINDOW_DAYS",if one_day{"1"}else{"42"}).replace("SELECTED_DAY",&date(selected));
-    let exe=PathBuf::from(std::env::var_os("SystemRoot").ok_or("Cannot locate Windows PowerShell.")?)
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut child=Command::new(exe).args(["-NoLogo","-NoProfile","-NonInteractive","-STA","-Command",&script])
+    let exe=std::env::current_exe().map_err(|_|"Cannot locate the Buddy calendar reader.")?;
+    let mut child=Command::new(exe).arg("--outlook-reader")
+        .arg(start.key().to_string()).arg(selected.key().to_string()).arg(if one_day{"1"}else{"42"})
         .creation_flags(0x08000000).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
-        .map_err(|_|"Cannot start Windows PowerShell to read Classic Outlook.")?;
+        .map_err(|_|"Cannot start the Buddy calendar reader.")?;
     let mut output=child.stdout.take().unwrap().take(40*1024*1024);
     let reader=thread::spawn(move||{let mut bytes=vec![];output.read_to_end(&mut bytes).map(|_|bytes)});
     let start=Instant::now();
@@ -560,14 +559,6 @@ impl Ui {
         self.layout();
     }
 }
-#[test]
-#[ignore="only on a Windows test VM without a running Outlook profile"]
-fn no_outlook_profile(){
-    let (_cancel,rx)=mpsc::channel();
-    let result=read_schedule(Date::default().grid_start(),Date::default(),false,rx);
-    assert!(matches!(result,Err(message) if message.starts_with("Open Classic Outlook")));
-}
-
 #[test]
 fn week_includes_empty_days_and_each_day_of_a_multiday_event(){
     let mut c=Calendar{day:Date{year:2026,month:12,day:22},view:View::Week,updated:Some(Instant::now()),..Default::default()};
