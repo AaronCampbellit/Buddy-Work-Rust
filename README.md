@@ -4,9 +4,14 @@
 
 Buddy keeps notes, clipboard history, downloads, timers, and device controls in an island at the top of your desktop. Click the island or press **Ctrl+Alt+Space** to expand it. Right-click the tray icon and choose **Workspaces** to open a page.
 
-**[Download the Windows x64 installer (.exe)][setup]** · [Portable ZIP][portable] · [Beta.66 release notes and checksums][release]
+**[Download Buddy Work for Windows x64 (portable preview)][portable]** · [Release notes and SHA-256 checksum][release]
 
-Quit Buddy before running `Buddy-Setup-x64.exe`. For the portable version, extract the ZIP and run `Buddy/Buddy.exe`.
+This preview includes the Rust virtual camera, faster background blur and replacement, and a native Classic Outlook reader. Quit Buddy, extract the entire ZIP to a new folder, and run `Buddy\Buddy.exe`. Your existing Buddy Work profile carries over.
+
+- **Camera** — If you already use Buddy Camera, close camera clients, stop the output and choose **Install camera component** in the camera studio to upgrade the shared Windows component. Windows requests administrator approval.
+- **Calendar** — Open Classic Outlook, sign in, and enable **Settings → General → Classic Outlook calendar**.
+
+The [previous beta.66 installer][setup] and [MSIX][previous] predate these changes.
 
 [Windows control audit](docs/beta58-control-audit.md) · [Watch all 17 workspaces][pages-video] · [Watch a diagnostics capture][walkthrough] · [Beta.57 performance measurements](docs/beta57-verification.md)
 
@@ -313,7 +318,7 @@ When you switch tabs, Buddy presents the next page and its toolbar together. Ret
 
 Windows lists the app as **Buddy** in Start and Installed apps. If another edition already owns the Buddy Start shortcut, this edition adds **Buddy** in the **Buddy-Work-Rust** Start menu folder.
 
-The installer runs under your Windows user account and is unsigned. The app folder uses about 46 MB, including 25 MB of camera files and 12 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data. The release also includes an unsigned MSIX for organizations that sign and deploy their own packages. [All downloads and SHA-256 checksums][release]
+The previous beta.66 installer runs under your Windows user account and is unsigned. The app folder uses about 46 MB, including 25 MB of camera files and 12 MB for local OCR. The optional shared Buddy Camera component uses about 27 MB more when registered. These sizes exclude user data. The [beta.66 release][previous] also includes an unsigned MSIX for organizations that sign and deploy their own packages.
 
 Windows encrypts saved notes and clipboard history for the current user. OCR runs on your device. Reading other apps’ notifications requires Windows consent, and registering the optional virtual camera can require administrator approval. [Feature permissions](native-rust/README.md#features-and-access)
 
@@ -322,8 +327,9 @@ Windows encrypts saved notes and clipboard history for the current user. OCR run
 Buddy uses Rust and native Win32 controls. Build from `native-rust` on Windows x64. To package the app, extract the matching portable ZIP and pass its `Buddy\camera` folder to the packager. [Build and packaging instructions](native-rust/README.md#build-and-package-on-windows-x64)
 
 [setup]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.66/Buddy-Setup-x64.exe
-[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.66/Buddy-Portable-x64.zip
+[portable]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/preview-bc95a62/Buddy-Work-Native-Preview-x64.zip
 [walkthrough]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Walkthrough.mp4
-[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.66
+[release]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/preview-bc95a62
+[previous]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/tag/v0.1.1-beta.66
 
 [pages-video]: https://github.com/AaronCampbellit/Buddy-Work-Rust/releases/download/v0.1.1-beta.58/Buddy-Workspaces.mp4
